@@ -3,32 +3,32 @@ package org.databasebrowser.core.application;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-import org.databasebrowser.core.domain.Changes.AddColumn;
-import org.databasebrowser.core.domain.Changes.AddConstraint;
-import org.databasebrowser.core.domain.Changes.AlterColumn;
-import org.databasebrowser.core.domain.Changes.AlterView;
-import org.databasebrowser.core.domain.Changes.CreateIndex;
-import org.databasebrowser.core.domain.Changes.CreateTable;
-import org.databasebrowser.core.domain.Changes.CreateView;
-import org.databasebrowser.core.domain.Changes.DropColumn;
-import org.databasebrowser.core.domain.Changes.DropConstraint;
-import org.databasebrowser.core.domain.Changes.DropIndex;
-import org.databasebrowser.core.domain.Changes.DropTable;
-import org.databasebrowser.core.domain.Changes.DropView;
-import org.databasebrowser.core.domain.Changes.Request;
-import org.databasebrowser.core.domain.Connections.IdentifierRules;
-import org.databasebrowser.core.domain.Errors.Problem;
-import org.databasebrowser.core.domain.Schema.Check;
-import org.databasebrowser.core.domain.Schema.Column;
-import org.databasebrowser.core.domain.Schema.Constraint;
-import org.databasebrowser.core.domain.Schema.ForeignKey;
-import org.databasebrowser.core.domain.Schema.Index;
-import org.databasebrowser.core.domain.Schema.IndexTerm;
-import org.databasebrowser.core.domain.Schema.PrimaryKey;
-import org.databasebrowser.core.domain.Schema.QualifiedName;
-import org.databasebrowser.core.domain.Schema.Table;
-import org.databasebrowser.core.domain.Schema.Unique;
-import org.databasebrowser.core.domain.Schema.View;
+import org.databasebrowser.core.domain.change.request.AddColumn;
+import org.databasebrowser.core.domain.change.request.AddConstraint;
+import org.databasebrowser.core.domain.change.request.AlterColumn;
+import org.databasebrowser.core.domain.change.request.AlterView;
+import org.databasebrowser.core.domain.change.request.ChangeRequest;
+import org.databasebrowser.core.domain.change.request.CreateIndex;
+import org.databasebrowser.core.domain.change.request.CreateTable;
+import org.databasebrowser.core.domain.change.request.CreateView;
+import org.databasebrowser.core.domain.change.request.DropColumn;
+import org.databasebrowser.core.domain.change.request.DropConstraint;
+import org.databasebrowser.core.domain.change.request.DropIndex;
+import org.databasebrowser.core.domain.change.request.DropTable;
+import org.databasebrowser.core.domain.change.request.DropView;
+import org.databasebrowser.core.domain.connection.IdentifierRules;
+import org.databasebrowser.core.domain.error.Problem;
+import org.databasebrowser.core.domain.schema.Column;
+import org.databasebrowser.core.domain.schema.Index;
+import org.databasebrowser.core.domain.schema.IndexTerm;
+import org.databasebrowser.core.domain.schema.QualifiedName;
+import org.databasebrowser.core.domain.schema.Table;
+import org.databasebrowser.core.domain.schema.View;
+import org.databasebrowser.core.domain.schema.constraint.Check;
+import org.databasebrowser.core.domain.schema.constraint.Constraint;
+import org.databasebrowser.core.domain.schema.constraint.ForeignKey;
+import org.databasebrowser.core.domain.schema.constraint.PrimaryKey;
+import org.databasebrowser.core.domain.schema.constraint.Unique;
 
 /** Проверяет черновики изменений схемы. */
 public final class ChangeValidator {
@@ -40,7 +40,7 @@ public final class ChangeValidator {
     }
 
     /** Возвращает ошибки черновика с путями до полей. */
-    public List<Problem> validate(Request request) {
+    public List<Problem> validate(ChangeRequest request) {
         List<Problem> problems = new ArrayList<>();
         if (request == null) {
             problems.add(Problem.error("required", "request", "Change is required"));

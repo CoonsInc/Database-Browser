@@ -1,6 +1,6 @@
 package org.databasebrowser.sqlite;
 
-import static org.databasebrowser.core.domain.Errors.error;
+import static org.databasebrowser.core.domain.error.Errors.error;
 
 import java.math.BigDecimal;
 import java.sql.PreparedStatement;
@@ -16,13 +16,32 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.UUID;
-import org.databasebrowser.core.domain.Connections.ExecutionMode;
-import org.databasebrowser.core.domain.Connections.TransactionPolicy;
-import org.databasebrowser.core.domain.Errors.Code;
-import org.databasebrowser.core.domain.Ids.OperationId;
-import org.databasebrowser.core.domain.Ids.ResultId;
-import org.databasebrowser.core.domain.Ids.SessionId;
-import org.databasebrowser.core.domain.Sql;
+import org.databasebrowser.core.domain.error.ErrorCode;
+import org.databasebrowser.core.domain.id.OperationId;
+import org.databasebrowser.core.domain.id.ResultId;
+import org.databasebrowser.core.domain.id.SessionId;
+import org.databasebrowser.core.domain.sql.CancelResult;
+import org.databasebrowser.core.domain.sql.ExecutionMode;
+import org.databasebrowser.core.domain.sql.SqlOptions;
+import org.databasebrowser.core.domain.sql.SqlParameter;
+import org.databasebrowser.core.domain.sql.SqlRequest;
+import org.databasebrowser.core.domain.sql.TransactionPolicy;
+import org.databasebrowser.core.domain.sql.result.ResultColumn;
+import org.databasebrowser.core.domain.sql.result.Row;
+import org.databasebrowser.core.domain.sql.result.RowBatch;
+import org.databasebrowser.core.domain.sql.result.SqlExecution;
+import org.databasebrowser.core.domain.sql.result.SqlStatus;
+import org.databasebrowser.core.domain.sql.result.Statistics;
+import org.databasebrowser.core.domain.sql.value.BinaryValue;
+import org.databasebrowser.core.domain.sql.value.BooleanValue;
+import org.databasebrowser.core.domain.sql.value.DateValue;
+import org.databasebrowser.core.domain.sql.value.NullValue;
+import org.databasebrowser.core.domain.sql.value.NumberValue;
+import org.databasebrowser.core.domain.sql.value.OffsetTimestampValue;
+import org.databasebrowser.core.domain.sql.value.SqlValue;
+import org.databasebrowser.core.domain.sql.value.TextValue;
+import org.databasebrowser.core.domain.sql.value.TimeValue;
+import org.databasebrowser.core.domain.sql.value.TimestampValue;
 import org.databasebrowser.core.port.SqlExecutionPort;
 import org.sqlite.SQLiteConnection;
 import org.sqlite.core.CoreStatement;
@@ -38,7 +57,7 @@ final class SqliteQueries implements SqlExecutionPort {
     }
 
     @Override
-    public Sql.Execution execute(SessionId id, Sql.Request request) {
+    public SqlExecution execute(SessionId id, SqlRequest request) {
         SQLiteConnection connection = session.connection(id);
         validateRequest(request);
         boolean writesRows = SqliteSql.validateSingleStatement(request.sql());
@@ -54,19 +73,19 @@ final class SqliteQueries implements SqlExecutionPort {
     }
 
     @Override
-    public Sql.Batch fetchRows(SessionId id, ResultId resultId, int size) {
+    public RowBatch fetchRows(SessionId id, ResultId resultId, int size) {
         return fetchRows(id, resultId, new OperationId(UUID.randomUUID()), size);
     }
 
     @Override
-    public Sql.Batch fetchRows(SessionId id, ResultId resultId, OperationId operationId, int size) {
+    public RowBatch fetchRows(SessionId id, ResultId resultId, OperationId operationId, int size) {
         SQLiteConnection connection = session.connection(id);
         if (size < 1 || operationId == null) {
-            throw error(Code.INVALID_INPUT, "A positive batch size and operation ID are required");
+            throw error(ErrorCode.INVALID_INPUT, "A positive batch size and operation ID are required");
         }
         Cursor cursor = cursors.get(resultId);
         if (cursor == null || cursor.failed) {
-            throw error(Code.NOT_FOUND, "SQLite result is closed");
+            throw error(ErrorCode.NOT_FOUND, "SQLite result is closed");
         }
 
         try {
@@ -80,9 +99,9 @@ final class SqliteQueries implements SqlExecutionPort {
     }
 
     @Override
-    public Sql.CancelResult cancel(SessionId id, OperationId operationId) {
+    public CancelResult cancel(SessionId id, OperationId operationId) {
         session.checkOwner(id);
-        return session.isOpen() ? operations.cancel(operationId) : Sql.CancelResult.NOT_ACTIVE;
+        return session.isOpen() ? operations.cancel(operationId) : CancelResult.NOT_ACTIVE;
     }
 
     @Override
@@ -91,7 +110,7 @@ final class SqliteQueries implements SqlExecutionPort {
         try {
             closeResult(resultId);
         } catch (SQLException e) {
-            throw SqliteErrors.failure(e, Code.SQL);
+            throw SqliteErrors.failure(e, ErrorCode.SQL);
         }
     }
 
@@ -118,7 +137,7 @@ final class SqliteQueries implements SqlExecutionPort {
         cursors.clear();
     }
 
-    private Sql.Execution execute(SQLiteConnection connection, Sql.Request request,
+    private SqlExecution execute(SQLiteConnection connection, SqlRequest request,
         boolean writesRows, ResultId resultId, SqliteOperations.Active operation) throws SQLException {
         long startedAt = System.nanoTime();
         PreparedStatement statement = connection.prepareStatement(request.sql());
@@ -130,20 +149,20 @@ final class SqliteQueries implements SqlExecutionPort {
                     ? OptionalLong.of(connection.getDatabase().changes()) : OptionalLong.empty();
                 statement.close();
                 return success(startedAt, Optional.empty(), List.of(),
-                    new Sql.Batch(List.of(), true), affected);
+                    new RowBatch(List.of(), true), affected);
             }
 
             ResultSet rows = statement.getResultSet();
-            List<Sql.ResultColumn> columns = readColumns(statement, rows.getMetaData());
+            List<ResultColumn> columns = readColumns(statement, rows.getMetaData());
             Cursor cursor = new Cursor(statement, rows, columns.size(), request.options().timeout());
-            Sql.Batch first = cursor.read(request.options().initialBatchSize(), operation);
+            RowBatch first = cursor.read(request.options().initialBatchSize(), operation);
             cursors.put(resultId, cursor);
             return success(startedAt, Optional.of(resultId), columns, first, OptionalLong.empty());
         } catch (SQLException | RuntimeException e) {
             try {
                 statement.close();
             } catch (SQLException cleanup) {
-                e.addSuppressed(SqliteErrors.failure(cleanup, Code.SQL));
+                e.addSuppressed(SqliteErrors.failure(cleanup, ErrorCode.SQL));
             }
             throw e;
         }
@@ -153,7 +172,7 @@ final class SqliteQueries implements SqlExecutionPort {
         try {
             closeResult(resultId);
         } catch (SQLException e) {
-            failure.addSuppressed(SqliteErrors.failure(e, Code.SQL));
+            failure.addSuppressed(SqliteErrors.failure(e, ErrorCode.SQL));
         }
     }
 
@@ -165,59 +184,59 @@ final class SqliteQueries implements SqlExecutionPort {
         }
     }
 
-    private static void validateRequest(Sql.Request request) {
+    private static void validateRequest(SqlRequest request) {
         if (request == null || request.operationId() == null || request.options() == null) {
-            throw error(Code.INVALID_INPUT, "SQLite request, operation ID and options are required");
+            throw error(ErrorCode.INVALID_INPUT, "SQLite request, operation ID and options are required");
         }
-        Sql.Options options = request.options();
+        SqlOptions options = request.options();
         if (options.mode() != ExecutionMode.SINGLE_STATEMENT
             || options.transaction() != TransactionPolicy.AUTOCOMMIT) {
-            throw error(Code.UNSUPPORTED, "SQLite supports single statements in autocommit mode");
+            throw error(ErrorCode.UNSUPPORTED, "SQLite supports single statements in autocommit mode");
         }
         if (options.initialBatchSize() < 1 || options.timeout() == null
             || options.timeout().isNegative()) {
-            throw error(Code.INVALID_INPUT, "Invalid SQLite batch size or timeout");
+            throw error(ErrorCode.INVALID_INPUT, "Invalid SQLite batch size or timeout");
         }
     }
 
     /** Проверяет позиции и привязывает значения к подготовленной команде. */
-    private static void bindParameters(PreparedStatement statement, List<Sql.Parameter> parameters)
+    private static void bindParameters(PreparedStatement statement, List<SqlParameter> parameters)
         throws SQLException {
         int count = statement.getParameterMetaData().getParameterCount();
         if (count != parameters.size()) {
-            throw error(Code.INVALID_INPUT, "SQL parameter count does not match the request");
+            throw error(ErrorCode.INVALID_INPUT, "SQL parameter count does not match the request");
         }
 
         boolean[] bound = new boolean[count];
-        for (Sql.Parameter parameter : parameters) {
+        for (SqlParameter parameter : parameters) {
             int position = parameter.position();
             if (position < 1 || position > count || bound[position - 1]) {
-                throw error(Code.INVALID_INPUT, "SQL parameter position is invalid or duplicated");
+                throw error(ErrorCode.INVALID_INPUT, "SQL parameter position is invalid or duplicated");
             }
             bindValue(statement, position, parameter.value());
             bound[position - 1] = true;
         }
     }
 
-    private static void bindValue(PreparedStatement statement, int position, Sql.Value value)
+    private static void bindValue(PreparedStatement statement, int position, SqlValue value)
         throws SQLException {
-        if (value instanceof Sql.NullValue) {
+        if (value instanceof NullValue) {
             statement.setNull(position, Types.NULL);
-        } else if (value instanceof Sql.TextValue text) {
+        } else if (value instanceof TextValue text) {
             statement.setString(position, text.value());
-        } else if (value instanceof Sql.BinaryValue binary) {
+        } else if (value instanceof BinaryValue binary) {
             statement.setBytes(position, binary.value());
-        } else if (value instanceof Sql.NumberValue number) {
+        } else if (value instanceof NumberValue number) {
             bindNumber(statement, position, number.value());
-        } else if (value instanceof Sql.BooleanValue bool) {
+        } else if (value instanceof BooleanValue bool) {
             statement.setBoolean(position, bool.value());
-        } else if (value instanceof Sql.DateValue date) {
+        } else if (value instanceof DateValue date) {
             statement.setString(position, date.value().toString());
-        } else if (value instanceof Sql.TimeValue time) {
+        } else if (value instanceof TimeValue time) {
             statement.setString(position, time.value().toString());
-        } else if (value instanceof Sql.TimestampValue timestamp) {
+        } else if (value instanceof TimestampValue timestamp) {
             statement.setString(position, timestamp.value().toString());
-        } else if (value instanceof Sql.OffsetTimestampValue timestamp) {
+        } else if (value instanceof OffsetTimestampValue timestamp) {
             statement.setString(position, timestamp.value().toString());
         }
     }
@@ -229,54 +248,54 @@ final class SqliteQueries implements SqlExecutionPort {
         } catch (ArithmeticException e) {
             double real = value.doubleValue();
             if (!Double.isFinite(real) || real == 0 && value.signum() != 0) {
-                throw error(Code.INVALID_INPUT, "Number is outside the SQLite numeric range");
+                throw error(ErrorCode.INVALID_INPUT, "Number is outside the SQLite numeric range");
             }
             statement.setDouble(position, real);
         }
     }
 
     /** Получает объявленный тип, если колонка результата пришла из таблицы. */
-    private static List<Sql.ResultColumn> readColumns(PreparedStatement statement,
+    private static List<ResultColumn> readColumns(PreparedStatement statement,
         ResultSetMetaData metadata) throws SQLException {
         var pointer = ((CoreStatement) statement).pointer;
         int count = metadata.getColumnCount();
-        List<Sql.ResultColumn> columns = new ArrayList<>(count);
+        List<ResultColumn> columns = new ArrayList<>(count);
         for (int i = 1; i <= count; i++) {
             int index = i - 1;
             String type = pointer.safeRun((db, ptr) -> db.column_decltype(ptr, index));
-            columns.add(new Sql.ResultColumn(metadata.getColumnLabel(i),
+            columns.add(new ResultColumn(metadata.getColumnLabel(i),
                 Optional.ofNullable(type).filter(name -> !name.isBlank()), Optional.empty()));
         }
         return columns;
     }
 
-    private static Sql.Value readValue(Object value) {
+    private static SqlValue readValue(Object value) {
         if (value == null) {
-            return new Sql.NullValue();
+            return new NullValue();
         }
         if (value instanceof byte[] binary) {
-            return new Sql.BinaryValue(binary);
+            return new BinaryValue(binary);
         }
         if (value instanceof Integer || value instanceof Long) {
-            return new Sql.NumberValue(BigDecimal.valueOf(((Number) value).longValue()));
+            return new NumberValue(BigDecimal.valueOf(((Number) value).longValue()));
         }
         if (value instanceof Double real && Double.isFinite(real)) {
-            return new Sql.NumberValue(BigDecimal.valueOf(real));
+            return new NumberValue(BigDecimal.valueOf(real));
         }
         if (value instanceof String text) {
-            return new Sql.TextValue(text);
+            return new TextValue(text);
         }
-        throw error(Code.UNSUPPORTED, "SQLite returned a value outside the supported types");
+        throw error(ErrorCode.UNSUPPORTED, "SQLite returned a value outside the supported types");
     }
 
-    private static Sql.Execution success(long startedAt, Optional<ResultId> resultId,
-        List<Sql.ResultColumn> columns, Sql.Batch first, OptionalLong affected) {
+    private static SqlExecution success(long startedAt, Optional<ResultId> resultId,
+        List<ResultColumn> columns, RowBatch first, OptionalLong affected) {
         long received = first.rows().size();
         OptionalLong total = resultId.isPresent() && first.complete()
             ? OptionalLong.of(received) : OptionalLong.empty();
         var statistics =
-            new Sql.Statistics(Duration.ofNanos(System.nanoTime() - startedAt), received, affected, total);
-        return new Sql.Execution(Sql.Status.SUCCEEDED, resultId, columns, first, statistics, List.of());
+            new Statistics(Duration.ofNanos(System.nanoTime() - startedAt), received, affected, total);
+        return new SqlExecution(SqlStatus.SUCCEEDED, resultId, columns, first, statistics, List.of());
     }
 
     /** Держит одну строку вперёд, чтобы точно определить конец результата. */
@@ -297,27 +316,27 @@ final class SqliteQueries implements SqlExecutionPort {
             this.timeout = timeout;
         }
 
-        private Sql.Batch read(int size, SqliteOperations.Active operation) throws SQLException {
+        private RowBatch read(int size, SqliteOperations.Active operation) throws SQLException {
             if (closed) {
-                return new Sql.Batch(List.of(), true);
+                return new RowBatch(List.of(), true);
             }
-            List<Sql.Row> batch = new ArrayList<>();
+            List<Row> batch = new ArrayList<>();
             if (!started) {
                 advance(operation);
                 started = true;
             }
             while (hasRow && batch.size() < size) {
-                List<Sql.Value> values = new ArrayList<>(width);
+                List<SqlValue> values = new ArrayList<>(width);
                 for (int i = 1; i <= width; i++) {
                     values.add(readValue(rows.getObject(i)));
                 }
-                batch.add(new Sql.Row(values));
+                batch.add(new Row(values));
                 advance(operation);
             }
             if (!hasRow) {
                 close();
             }
-            return new Sql.Batch(batch, !hasRow);
+            return new RowBatch(batch, !hasRow);
         }
 
         private void advance(SqliteOperations.Active operation) throws SQLException {

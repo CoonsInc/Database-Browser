@@ -1,10 +1,10 @@
 package org.databasebrowser.core.port;
 
-import org.databasebrowser.core.domain.Exports.Ddl;
-import org.databasebrowser.core.domain.Exports.DdlOptions;
-import org.databasebrowser.core.domain.Schema.Snapshot;
+import org.databasebrowser.core.domain.export.Ddl;
+import org.databasebrowser.core.domain.export.DdlOptions;
+import org.databasebrowser.core.domain.schema.SchemaSnapshot;
 
 /** Сохраняет исходный диалект и предупреждает о неполных определениях и зависимостях. */
 public interface DdlExportPort {
-    Ddl generateDdl(Snapshot schemaSnapshot, DdlOptions options);
+    Ddl generateDdl(SchemaSnapshot schemaSnapshot, DdlOptions options);
 }

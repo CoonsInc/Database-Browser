@@ -11,17 +11,17 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.databasebrowser.core.application.CsvService;
-import org.databasebrowser.core.domain.Errors.Code;
-import org.databasebrowser.core.domain.Errors.CoreException;
-import org.databasebrowser.core.domain.Exports.CsvOptions;
-import org.databasebrowser.core.domain.Exports.CsvResult;
-import org.databasebrowser.core.domain.Exports.Escaping;
-import org.databasebrowser.core.domain.Exports.RowScope;
-import org.databasebrowser.core.domain.Exports.RowSource;
-import org.databasebrowser.core.domain.Exports.Target;
-import org.databasebrowser.core.domain.Sql.Batch;
-import org.databasebrowser.core.domain.Sql.ResultColumn;
-import org.databasebrowser.core.domain.Sql.Row;
+import org.databasebrowser.core.domain.error.CoreException;
+import org.databasebrowser.core.domain.error.ErrorCode;
+import org.databasebrowser.core.domain.export.CsvOptions;
+import org.databasebrowser.core.domain.export.CsvResult;
+import org.databasebrowser.core.domain.export.Escaping;
+import org.databasebrowser.core.domain.export.RowScope;
+import org.databasebrowser.core.domain.export.RowSource;
+import org.databasebrowser.core.domain.export.Target;
+import org.databasebrowser.core.domain.sql.result.ResultColumn;
+import org.databasebrowser.core.domain.sql.result.Row;
+import org.databasebrowser.core.domain.sql.result.RowBatch;
 import org.junit.jupiter.api.Test;
 
 class CsvServiceTest {
@@ -36,12 +36,12 @@ class CsvServiceTest {
             return RowScope.FULL_SOURCE;
         }
 
-        public Batch fetch(int size) {
+        public RowBatch fetch(int size) {
             assertTrue(size <= 2);
             reads++;
             int n = Math.min(size, remaining);
             remaining -= n;
-            return new Batch(Collections.nCopies(n, new Row(List.of())), remaining == 0);
+            return new RowBatch(Collections.nCopies(n, new Row(List.of())), remaining == 0);
         }
 
         public void close() {
@@ -56,7 +56,7 @@ class CsvServiceTest {
         Source source = new Source();
         CsvService service = new CsvService((s, t, o, c) -> {
             long count = 0;
-            Batch b;
+            RowBatch b;
             do {
                 b = s.fetch(100);
                 count += b.rows().size();
@@ -73,7 +73,7 @@ class CsvServiceTest {
     @Test
     void errorClosesAndPreserves() {
         Source source = new Source();
-        CoreException failure = new CoreException(Code.IO, "disk full");
+        CoreException failure = new CoreException(ErrorCode.IO, "disk full");
         CsvService service = new CsvService((s, t, o, c) -> {
             s.fetch(2);
             throw failure;
@@ -96,7 +96,7 @@ class CsvServiceTest {
             s.fetch(2);
             return new CsvResult(0);
         });
-        assertEquals(Code.CANCELLED,
+        assertEquals(ErrorCode.CANCELLED,
             assertThrows(CoreException.class,
                 ()
                     -> service.export(
@@ -112,7 +112,7 @@ class CsvServiceTest {
             fail("Must not reach port");
             return new CsvResult(0);
         });
-        assertEquals(Code.UNSUPPORTED,
+        assertEquals(ErrorCode.UNSUPPORTED,
             assertThrows(CoreException.class,
                 ()
                     -> service.export(
@@ -124,7 +124,7 @@ class CsvServiceTest {
     @Test
     void selectedBatchIsExplicit() {
         try (RowSource source = CsvService.selectedBatch(
-                 List.of(), new Batch(List.of(new Row(List.of())), false))) {
+                 List.of(), new RowBatch(List.of(new Row(List.of())), false))) {
             assertEquals(RowScope.SELECTED_BATCH, source.scope());
             assertTrue(source.fetch(1).complete());
             assertTrue(source.fetch(1).rows().isEmpty());

@@ -2,7 +2,7 @@ package org.databasebrowser.core.application.session;
 
 import static org.databasebrowser.core.application.AdapterCalls.safely;
 import static org.databasebrowser.core.application.AdapterCalls.safelyRun;
-import static org.databasebrowser.core.domain.Errors.error;
+import static org.databasebrowser.core.domain.error.Errors.error;
 
 import java.util.Collection;
 import java.util.Comparator;
@@ -17,21 +17,22 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.Function;
-import org.databasebrowser.core.domain.Connections.Capabilities;
-import org.databasebrowser.core.domain.Connections.DatabaseInfo;
-import org.databasebrowser.core.domain.Connections.IdentifierRules;
-import org.databasebrowser.core.domain.Connections.Opened;
-import org.databasebrowser.core.domain.Connections.Session;
-import org.databasebrowser.core.domain.Connections.Settings;
-import org.databasebrowser.core.domain.Errors.Code;
-import org.databasebrowser.core.domain.Ids.AdapterId;
-import org.databasebrowser.core.domain.Ids.SessionId;
-import org.databasebrowser.core.port.AdapterProvider.AdapterPorts;
+import org.databasebrowser.core.domain.connection.Capabilities;
+import org.databasebrowser.core.domain.connection.ConnectionOptions;
+import org.databasebrowser.core.domain.connection.DatabaseInfo;
+import org.databasebrowser.core.domain.connection.IdentifierRules;
+import org.databasebrowser.core.domain.connection.Opened;
+import org.databasebrowser.core.domain.connection.Session;
+import org.databasebrowser.core.domain.connection.Settings;
+import org.databasebrowser.core.domain.error.ErrorCode;
+import org.databasebrowser.core.domain.id.AdapterId;
+import org.databasebrowser.core.domain.id.SessionId;
 import org.databasebrowser.core.port.AdapterProvider;
+import org.databasebrowser.core.port.AdapterProvider.AdapterPorts;
 
 /** Открывает и закрывает сессии и задаёт порядок операций внутри подключения. */
 public final class SessionRegistry implements ConnectionService, AutoCloseable {
-    private final Map<AdapterId, AdapterProvider> providers;
+    private final Map<AdapterId, AdapterProvider<?>> providers;
     private final List<Consumer<SessionId>> onClosed = new CopyOnWriteArrayList<>();
 
     private final Map<SessionId, SessionState> sessions = new ConcurrentHashMap<>();
@@ -41,11 +42,11 @@ public final class SessionRegistry implements ConnectionService, AutoCloseable {
     private volatile boolean shuttingDown;
 
     /** Регистрирует доступные адаптеры. */
-    public SessionRegistry(Collection<AdapterProvider> adapters) {
-        Map<AdapterId, AdapterProvider> byId = new HashMap<>();
-        for (AdapterProvider adapter : adapters) {
+    public SessionRegistry(Collection<? extends AdapterProvider<?>> adapters) {
+        Map<AdapterId, AdapterProvider<?>> byId = new HashMap<>();
+        for (AdapterProvider<?> adapter : adapters) {
             if (byId.putIfAbsent(adapter.id(), adapter) != null) {
-                throw error(Code.INVALID_INPUT, "Duplicate adapter ID");
+                throw error(ErrorCode.INVALID_INPUT, "Duplicate adapter ID");
             }
         }
 
@@ -59,29 +60,40 @@ public final class SessionRegistry implements ConnectionService, AutoCloseable {
 
     /** Открывает сессию через адаптер из настроек. */
     @Override
-    public Session connect(Settings settings) {
+    public Session connect(Settings<?> settings) {
         if (settings == null || settings.displayName() == null || settings.displayName().isBlank()) {
-            throw error(Code.INVALID_INPUT, "Connection display name is required");
+            throw error(ErrorCode.INVALID_INPUT, "Connection display name is required");
         }
 
-        AdapterProvider provider = providers.get(settings.adapter());
+        AdapterProvider<?> provider = providers.get(settings.adapter());
         if (provider == null) {
-            throw error(Code.UNKNOWN_ADAPTER, "Unknown adapter: " + settings.adapter());
+            throw error(ErrorCode.UNKNOWN_ADAPTER, "Unknown adapter: " + settings.adapter());
         }
 
+        return connect(provider, settings);
+    }
+
+    /** Проверяет тип настроек и открывает подключение через подходящий порт. */
+    private <T extends ConnectionOptions> Session connect(AdapterProvider<T> provider,
+        Settings<?> settings) {
         synchronized (lifecycle) {
             if (shuttingDown) {
-                throw error(Code.CONFLICT, "Core is shutting down");
+                throw error(ErrorCode.CONFLICT, "Core is shutting down");
             }
             opening++;
         }
 
         try {
-            AdapterPorts ports = safely(() -> Objects.requireNonNull(provider.ports()));
+            Class<T> optionsType = safely(() -> Objects.requireNonNull(provider.optionsType()));
+            if (!optionsType.isInstance(settings.options())) {
+                throw error(ErrorCode.INVALID_INPUT, "Connection options do not match the adapter");
+            }
+            T options = optionsType.cast(settings.options());
+            AdapterPorts<T> ports = safely(() -> Objects.requireNonNull(provider.ports()));
             IdentifierRules rules = safely(() -> Objects.requireNonNull(provider.identifierRules()));
-            Opened opened = safely(() -> ports.connection().connect(settings));
+            Opened opened = safely(() -> ports.connection().connect(options));
             if (opened == null || opened.id() == null) {
-                throw error(Code.INTERNAL, "Adapter returned no session ID");
+                throw error(ErrorCode.INTERNAL, "Adapter returned no session ID");
             }
 
             Session session = new Session(opened.id(), settings.adapter(), settings.displayName(),
@@ -91,7 +103,7 @@ public final class SessionRegistry implements ConnectionService, AutoCloseable {
             synchronized (lifecycle) {
                 // Повторный идентификатор может принадлежать исходному подключению.
                 if (!usedIds.add(session.id())) {
-                    throw error(Code.INTERNAL, "Adapter reused a session ID");
+                    throw error(ErrorCode.INTERNAL, "Adapter reused a session ID");
                 }
                 if (shuttingDown || opened.info() == null) {
                     state.markClosing();
@@ -101,11 +113,11 @@ public final class SessionRegistry implements ConnectionService, AutoCloseable {
                     return session;
                 }
                 if (shuttingDown) {
-                    throw error(Code.CONFLICT, "Core is shutting down");
+                    throw error(ErrorCode.CONFLICT, "Core is shutting down");
                 }
             }
 
-            var failure = error(Code.INTERNAL, "Adapter returned invalid connection metadata");
+            var failure = error(ErrorCode.INTERNAL, "Adapter returned invalid connection metadata");
             try {
                 disconnect(session.id());
             } catch (RuntimeException cleanupError) {
@@ -154,7 +166,7 @@ public final class SessionRegistry implements ConnectionService, AutoCloseable {
         SessionState state;
         synchronized (lifecycle) {
             if (!usedIds.contains(id)) {
-                throw error(Code.UNKNOWN_SESSION, "Unknown session");
+                throw error(ErrorCode.UNKNOWN_SESSION, "Unknown session");
             }
             state = sessions.get(id);
         }
@@ -237,7 +249,7 @@ public final class SessionRegistry implements ConnectionService, AutoCloseable {
     public void requireKnown(SessionId id) {
         synchronized (lifecycle) {
             if (!usedIds.contains(id)) {
-                throw error(Code.UNKNOWN_SESSION, "Unknown session");
+                throw error(ErrorCode.UNKNOWN_SESSION, "Unknown session");
             }
         }
     }
@@ -246,7 +258,7 @@ public final class SessionRegistry implements ConnectionService, AutoCloseable {
     public <T> T work(SessionId id, Function<SessionState, T> action) {
         SessionState state = id == null ? null : sessions.get(id);
         if (state == null) {
-            throw error(Code.UNKNOWN_SESSION, "Unknown session");
+            throw error(ErrorCode.UNKNOWN_SESSION, "Unknown session");
         }
         return state.work(action);
     }
@@ -290,7 +302,7 @@ public final class SessionRegistry implements ConnectionService, AutoCloseable {
     /** Хранит подключение и синхронизирует его операции. */
     public final class SessionState {
         private final Session session;
-        private final AdapterPorts ports;
+        private final AdapterPorts<?> ports;
         private final IdentifierRules identifierRules;
 
         private final ReentrantLock lock = new ReentrantLock(true);
@@ -298,7 +310,7 @@ public final class SessionRegistry implements ConnectionService, AutoCloseable {
         private boolean closed;
         private Runnable cancellation;
 
-        private SessionState(Session session, AdapterPorts ports, IdentifierRules rules) {
+        private SessionState(Session session, AdapterPorts<?> ports, IdentifierRules rules) {
             this.session = session;
             this.ports = ports;
             identifierRules = rules;
@@ -310,7 +322,7 @@ public final class SessionRegistry implements ConnectionService, AutoCloseable {
         }
 
         /** Возвращает порты, закреплённые за подключением. */
-        public AdapterPorts ports() {
+        public AdapterPorts<?> ports() {
             return ports;
         }
 
@@ -373,7 +385,7 @@ public final class SessionRegistry implements ConnectionService, AutoCloseable {
         /** Проверяет, доступна ли сессия для работы. */
         private void checkOpen() {
             if (closing || shuttingDown) {
-                throw error(Code.UNKNOWN_SESSION, "Session is closing or closed");
+                throw error(ErrorCode.UNKNOWN_SESSION, "Session is closing or closed");
             }
         }
     }

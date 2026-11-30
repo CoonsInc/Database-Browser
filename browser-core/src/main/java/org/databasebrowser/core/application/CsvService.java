@@ -1,20 +1,20 @@
 package org.databasebrowser.core.application;
 
-import static org.databasebrowser.core.domain.Errors.error;
+import static org.databasebrowser.core.domain.error.Errors.error;
 
 import java.util.List;
 import java.util.Objects;
-import org.databasebrowser.core.domain.Errors.Code;
-import org.databasebrowser.core.domain.Errors.CoreException;
-import org.databasebrowser.core.domain.Exports.Cancellation;
-import org.databasebrowser.core.domain.Exports.CsvOptions;
-import org.databasebrowser.core.domain.Exports.CsvResult;
-import org.databasebrowser.core.domain.Exports.RowScope;
-import org.databasebrowser.core.domain.Exports.RowSource;
-import org.databasebrowser.core.domain.Exports.Target;
-import org.databasebrowser.core.domain.Sql.Batch;
-import org.databasebrowser.core.domain.Sql.ResultColumn;
-import org.databasebrowser.core.domain.Sql.Row;
+import org.databasebrowser.core.domain.error.CoreException;
+import org.databasebrowser.core.domain.error.ErrorCode;
+import org.databasebrowser.core.domain.export.Cancellation;
+import org.databasebrowser.core.domain.export.CsvOptions;
+import org.databasebrowser.core.domain.export.CsvResult;
+import org.databasebrowser.core.domain.export.RowScope;
+import org.databasebrowser.core.domain.export.RowSource;
+import org.databasebrowser.core.domain.export.Target;
+import org.databasebrowser.core.domain.sql.result.ResultColumn;
+import org.databasebrowser.core.domain.sql.result.Row;
+import org.databasebrowser.core.domain.sql.result.RowBatch;
 import org.databasebrowser.core.port.CsvExportPort;
 
 /** Выполняет сценарий экспорта строк в CSV. */
@@ -32,7 +32,7 @@ public final class CsvService {
         Objects.requireNonNull(source);
         try (source) {
             if (requested == null || source.scope() != requested) {
-                throw error(Code.UNSUPPORTED, "Source scope differs from requested export");
+                throw error(ErrorCode.UNSUPPORTED, "Source scope differs from requested export");
             }
 
             validateOptions(target, options, cancellation);
@@ -47,12 +47,12 @@ public final class CsvService {
         } catch (CoreException e) {
             throw e;
         } catch (RuntimeException e) {
-            throw error(Code.INTERNAL, "CSV adapter or source contract failure; diagnostics withheld");
+            throw error(ErrorCode.INTERNAL, "CSV adapter or source contract failure; diagnostics withheld");
         }
     }
 
     /** Создаёт источник из уже загруженной порции строк. */
-    public static RowSource selectedBatch(List<ResultColumn> columns, Batch batch) {
+    public static RowSource selectedBatch(List<ResultColumn> columns, RowBatch batch) {
         List<ResultColumn> metadata = List.copyOf(columns);
         List<Row> rows = batch.rows();
         return new RowSource() {
@@ -70,14 +70,14 @@ public final class CsvService {
             }
 
             @Override
-            public Batch fetch(int size) {
+            public RowBatch fetch(int size) {
                 if (closed) {
-                    throw error(Code.NOT_FOUND, "Source closed");
+                    throw error(ErrorCode.NOT_FOUND, "Source closed");
                 }
 
                 checkSize(size);
                 int end = offset + Math.min(size, rows.size() - offset);
-                Batch next = new Batch(rows.subList(offset, end), end == rows.size());
+                RowBatch next = new RowBatch(rows.subList(offset, end), end == rows.size());
                 offset = end;
                 return next;
             }
@@ -103,13 +103,13 @@ public final class CsvService {
             }
 
             @Override
-            public Batch fetch(int size) {
+            public RowBatch fetch(int size) {
                 checkCancellation(cancellation);
                 checkSize(size);
                 int requested = Math.min(size, limit);
-                Batch batch = source.fetch(requested);
+                RowBatch batch = source.fetch(requested);
                 if (batch.rows().size() > requested) {
-                    throw error(Code.INTERNAL, "Source exceeded requested batch size");
+                    throw error(ErrorCode.INTERNAL, "Source exceeded requested batch size");
                 }
 
                 return batch;
@@ -128,24 +128,24 @@ public final class CsvService {
             || options.escaping() == null || options.nullText() == null || options.batchSize() < 1
             || options.delimiter() == '\r' || options.delimiter() == '\n'
             || options.delimiter() == '"' || options.delimiter() == '\0') {
-            throw error(Code.INVALID_INPUT, "Invalid CSV options");
+            throw error(ErrorCode.INVALID_INPUT, "Invalid CSV options");
         }
         if (cancellation == null) {
-            throw error(Code.INVALID_INPUT, "Cancellation token is required");
+            throw error(ErrorCode.INVALID_INPUT, "Cancellation token is required");
         }
     }
 
     /** Останавливает экспорт, если запрошена отмена. */
     private static void checkCancellation(Cancellation cancellation) {
         if (cancellation.requested()) {
-            throw error(Code.CANCELLED, "CSV export cancelled");
+            throw error(ErrorCode.CANCELLED, "CSV export cancelled");
         }
     }
 
     /** Требует положительный размер порции. */
     private static void checkSize(int size) {
         if (size < 1) {
-            throw error(Code.INVALID_INPUT, "Invalid fetch size");
+            throw error(ErrorCode.INVALID_INPUT, "Invalid fetch size");
         }
     }
 }

@@ -1,10 +1,10 @@
 package org.databasebrowser.core.application;
 
-import static org.databasebrowser.core.domain.Errors.error;
+import static org.databasebrowser.core.domain.error.Errors.error;
 
 import java.util.function.Supplier;
-import org.databasebrowser.core.domain.Errors.Code;
-import org.databasebrowser.core.domain.Errors.CoreException;
+import org.databasebrowser.core.domain.error.CoreException;
+import org.databasebrowser.core.domain.error.ErrorCode;
 
 /** Сохраняет ошибки core и заменяет неожиданную диагностику адаптера. */
 public final class AdapterCalls {
@@ -17,7 +17,7 @@ public final class AdapterCalls {
         } catch (CoreException e) {
             throw e;
         } catch (RuntimeException e) {
-            throw error(Code.INTERNAL, "Adapter or contract failure; diagnostics withheld");
+            throw error(ErrorCode.INTERNAL, "Adapter or contract failure; diagnostics withheld");
         }
     }
 

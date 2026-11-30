@@ -1,16 +1,16 @@
 package org.databasebrowser.core.application.session;
 
 import java.util.List;
-import org.databasebrowser.core.domain.Connections.Capabilities;
-import org.databasebrowser.core.domain.Connections.DatabaseInfo;
-import org.databasebrowser.core.domain.Connections.Session;
-import org.databasebrowser.core.domain.Connections.Settings;
-import org.databasebrowser.core.domain.Ids.SessionId;
+import org.databasebrowser.core.domain.connection.Capabilities;
+import org.databasebrowser.core.domain.connection.DatabaseInfo;
+import org.databasebrowser.core.domain.connection.Session;
+import org.databasebrowser.core.domain.connection.Settings;
+import org.databasebrowser.core.domain.id.SessionId;
 
 /** Открывает и закрывает подключения и предоставляет сведения о них. */
 public interface ConnectionService {
     /** Открывает сессию через адаптер из настроек. */
-    Session connect(Settings settings);
+    Session connect(Settings<?> settings);
 
     /** Возвращает открытые сессии. */
     List<Session> list();

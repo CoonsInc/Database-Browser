@@ -1,6 +1,6 @@
 package org.databasebrowser.sqlite;
 
-import static org.databasebrowser.core.domain.Errors.error;
+import static org.databasebrowser.core.domain.error.Errors.error;
 import static org.databasebrowser.sqlite.SqliteSql.quoteIdentifier;
 
 import java.nio.charset.StandardCharsets;
@@ -17,28 +17,28 @@ import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.regex.Pattern;
-import org.databasebrowser.core.domain.Errors.Code;
-import org.databasebrowser.core.domain.Ids.ObjectId;
-import org.databasebrowser.core.domain.Ids.SessionId;
-import org.databasebrowser.core.domain.Schema.Column;
-import org.databasebrowser.core.domain.Schema.Constraint;
-import org.databasebrowser.core.domain.Schema.DataType;
-import org.databasebrowser.core.domain.Schema.Definition;
-import org.databasebrowser.core.domain.Schema.Dependencies;
-import org.databasebrowser.core.domain.Schema.Dependency;
-import org.databasebrowser.core.domain.Schema.Direction;
-import org.databasebrowser.core.domain.Schema.ForeignKey;
-import org.databasebrowser.core.domain.Schema.ForeignKeyAction;
-import org.databasebrowser.core.domain.Schema.Index;
-import org.databasebrowser.core.domain.Schema.IndexTerm;
-import org.databasebrowser.core.domain.Schema.PrimaryKey;
-import org.databasebrowser.core.domain.Schema.QualifiedName;
-import org.databasebrowser.core.domain.Schema.SchemaObject;
-import org.databasebrowser.core.domain.Schema.Snapshot;
-import org.databasebrowser.core.domain.Schema.Table;
-import org.databasebrowser.core.domain.Schema.Trigger;
-import org.databasebrowser.core.domain.Schema.Unique;
-import org.databasebrowser.core.domain.Schema.View;
+import org.databasebrowser.core.domain.error.ErrorCode;
+import org.databasebrowser.core.domain.id.ObjectId;
+import org.databasebrowser.core.domain.id.SessionId;
+import org.databasebrowser.core.domain.schema.Column;
+import org.databasebrowser.core.domain.schema.DataType;
+import org.databasebrowser.core.domain.schema.Definition;
+import org.databasebrowser.core.domain.schema.Dependencies;
+import org.databasebrowser.core.domain.schema.Dependency;
+import org.databasebrowser.core.domain.schema.Direction;
+import org.databasebrowser.core.domain.schema.Index;
+import org.databasebrowser.core.domain.schema.IndexTerm;
+import org.databasebrowser.core.domain.schema.QualifiedName;
+import org.databasebrowser.core.domain.schema.SchemaObject;
+import org.databasebrowser.core.domain.schema.SchemaSnapshot;
+import org.databasebrowser.core.domain.schema.Table;
+import org.databasebrowser.core.domain.schema.Trigger;
+import org.databasebrowser.core.domain.schema.View;
+import org.databasebrowser.core.domain.schema.constraint.Constraint;
+import org.databasebrowser.core.domain.schema.constraint.ForeignKey;
+import org.databasebrowser.core.domain.schema.constraint.ForeignKeyAction;
+import org.databasebrowser.core.domain.schema.constraint.PrimaryKey;
+import org.databasebrowser.core.domain.schema.constraint.Unique;
 import org.databasebrowser.core.port.SchemaReaderPort;
 import org.sqlite.SQLiteErrorCode;
 
@@ -54,12 +54,12 @@ final class SqliteSchemaReader implements SchemaReaderPort {
     }
 
     @Override
-    public Snapshot readSchema(SessionId sessionId) {
+    public SchemaSnapshot readSchema(SessionId sessionId) {
         Connection connection = session.connection(sessionId);
         try (Statement transaction = connection.createStatement()) {
             transaction.execute("SAVEPOINT " + SAVEPOINT);
             try {
-                Snapshot snapshot = readSnapshot(connection, sessionId);
+                SchemaSnapshot snapshot = readSnapshot(connection, sessionId);
                 transaction.execute("RELEASE " + SAVEPOINT);
                 return snapshot;
             } catch (SQLException | RuntimeException e) {
@@ -72,7 +72,7 @@ final class SqliteSchemaReader implements SchemaReaderPort {
                 throw e;
             }
         } catch (SQLException e) {
-            throw SqliteErrors.failure(e, Code.SQL);
+            throw SqliteErrors.failure(e, ErrorCode.SQL);
         }
     }
 
@@ -83,7 +83,7 @@ final class SqliteSchemaReader implements SchemaReaderPort {
 
     @Override
     public Dependencies findDependencies(SessionId sessionId, ObjectId objectId) {
-        Snapshot snapshot = readSchema(sessionId);
+        SchemaSnapshot snapshot = readSchema(sessionId);
         readObject(sessionId, objectId, snapshot);
         Dependencies graph = snapshot.dependencies();
         List<Dependency> edges = graph.edges().stream()
@@ -92,7 +92,7 @@ final class SqliteSchemaReader implements SchemaReaderPort {
         return new Dependencies(edges, graph.complete(), graph.limitations());
     }
 
-    private static Snapshot readSnapshot(Connection connection, SessionId sessionId) throws SQLException {
+    private static SchemaSnapshot readSnapshot(Connection connection, SessionId sessionId) throws SQLException {
         List<Namespace> databases = readDatabases(connection);
         List<QualifiedName> namespaces = new ArrayList<>();
         List<Entry> entries = new ArrayList<>();
@@ -173,7 +173,7 @@ final class SqliteSchemaReader implements SchemaReaderPort {
         }
         limitations.add("Dependencies in view and trigger SQL are not resolved");
         String token = UUID.nameUUIDFromBytes(state.toString().getBytes(StandardCharsets.UTF_8)).toString();
-        return new Snapshot(sessionId, SqliteAdapterProvider.ID, token, namespaces, objects,
+        return new SchemaSnapshot(sessionId, SqliteAdapterProvider.ID, token, namespaces, objects,
             new Dependencies(edges, false, limitations));
     }
 
@@ -410,15 +410,15 @@ final class SqliteSchemaReader implements SchemaReaderPort {
         return match;
     }
 
-    private static SchemaObject readObject(SessionId id, ObjectId objectId, Snapshot snapshot) {
+    private static SchemaObject readObject(SessionId id, ObjectId objectId, SchemaSnapshot snapshot) {
         if (objectId == null) {
-            throw error(Code.INVALID_INPUT, "SQLite object is required");
+            throw error(ErrorCode.INVALID_INPUT, "SQLite object is required");
         }
         if (!objectId.session().equals(id)) {
-            throw error(Code.WRONG_SESSION, "SQLite object belongs to another session");
+            throw error(ErrorCode.WRONG_SESSION, "SQLite object belongs to another session");
         }
         return snapshot.objects().stream().filter(object -> object.id().equals(objectId)).findFirst()
-            .orElseThrow(() -> error(Code.NOT_FOUND, "SQLite schema object was not found"));
+            .orElseThrow(() -> error(ErrorCode.NOT_FOUND, "SQLite schema object was not found"));
     }
 
     private static QualifiedName name(String namespace, String name) {

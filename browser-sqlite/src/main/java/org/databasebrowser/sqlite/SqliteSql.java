@@ -1,11 +1,11 @@
 package org.databasebrowser.sqlite;
 
-import static org.databasebrowser.core.domain.Errors.error;
+import static org.databasebrowser.core.domain.error.Errors.error;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
-import org.databasebrowser.core.domain.Errors.Code;
+import org.databasebrowser.core.domain.error.ErrorCode;
 
 /** Проверяет границу команды. Синтаксис SQL разбирает SQLite. */
 final class SqliteSql {
@@ -19,7 +19,7 @@ final class SqliteSql {
     /** Проверяет одну команду и определяет, сообщает ли она число изменённых строк. */
     static boolean validateSingleStatement(String sql) {
         if (sql == null || sql.indexOf('\0') >= 0) {
-            throw error(Code.INVALID_INPUT, "SQL text is missing or contains a NUL character");
+            throw error(ErrorCode.INVALID_INPUT, "SQL text is missing or contains a NUL character");
         }
 
         List<Token> tokens = new SqliteSql(sql).readTokens();
@@ -28,7 +28,7 @@ final class SqliteSql {
             start++;
         }
         if (start == tokens.size()) {
-            throw error(Code.INVALID_INPUT, "SQL statement is required");
+            throw error(ErrorCode.INVALID_INPUT, "SQL statement is required");
         }
 
         boolean trigger = isTrigger(tokens, start);
@@ -43,14 +43,14 @@ final class SqliteSql {
         }
         for (int i = end; i < tokens.size(); i++) {
             if (!is(tokens, i, ";")) {
-                throw error(Code.INVALID_INPUT, "SQLite accepts one SQL statement at a time");
+                throw error(ErrorCode.INVALID_INPUT, "SQLite accepts one SQL statement at a time");
             }
         }
 
         Token first = tokens.get(start);
         if (first.is("BEGIN") || first.is("COMMIT") || first.is("END") || first.is("ROLLBACK")
             || first.is("SAVEPOINT") || first.is("RELEASE")) {
-            throw error(Code.UNSUPPORTED, "SQLite manual transactions are not supported");
+            throw error(ErrorCode.UNSUPPORTED, "SQLite manual transactions are not supported");
         }
         return changesRows(tokens, start, end);
     }
@@ -200,7 +200,7 @@ final class SqliteSql {
                 }
             }
         }
-        throw error(Code.SQL, "SQLite SQL contains an unclosed quoted value");
+        throw error(ErrorCode.SQL, "SQLite SQL contains an unclosed quoted value");
     }
 
     private void readNamedParameter() {
@@ -219,7 +219,7 @@ final class SqliteSql {
                     offset++;
                 }
                 if (offset == sql.length() || sql.charAt(offset) != ')') {
-                    throw error(Code.SQL, "SQLite SQL contains an invalid parameter");
+                    throw error(ErrorCode.SQL, "SQLite SQL contains an invalid parameter");
                 }
                 offset++;
                 return;

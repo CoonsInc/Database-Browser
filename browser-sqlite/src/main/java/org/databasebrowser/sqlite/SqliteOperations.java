@@ -1,12 +1,12 @@
 package org.databasebrowser.sqlite;
 
-import static org.databasebrowser.core.domain.Errors.error;
+import static org.databasebrowser.core.domain.error.Errors.error;
 
 import java.sql.SQLException;
 import java.time.Duration;
-import org.databasebrowser.core.domain.Errors.Code;
-import org.databasebrowser.core.domain.Ids.OperationId;
-import org.databasebrowser.core.domain.Sql.CancelResult;
+import org.databasebrowser.core.domain.error.ErrorCode;
+import org.databasebrowser.core.domain.id.OperationId;
+import org.databasebrowser.core.domain.sql.CancelResult;
 import org.sqlite.ProgressHandler;
 import org.sqlite.SQLiteConnection;
 import org.sqlite.SQLiteErrorCode;
@@ -29,13 +29,13 @@ final class SqliteOperations {
                 || primaryCode == SQLiteErrorCode.SQLITE_BUSY.code
                 || primaryCode == SQLiteErrorCode.SQLITE_LOCKED.code) {
                 if (operation.cancelled) {
-                    throw SqliteErrors.failure(e, Code.CANCELLED, "SQLite operation was cancelled");
+                    throw SqliteErrors.failure(e, ErrorCode.CANCELLED, "SQLite operation was cancelled");
                 }
                 if (operation.timedOut()) {
-                    throw SqliteErrors.failure(e, Code.BUSY_TIMEOUT, "SQLite operation timed out");
+                    throw SqliteErrors.failure(e, ErrorCode.BUSY_TIMEOUT, "SQLite operation timed out");
                 }
             }
-            throw SqliteErrors.failure(e, Code.SQL);
+            throw SqliteErrors.failure(e, ErrorCode.SQL);
         } finally {
             finish(operation);
         }
@@ -43,7 +43,7 @@ final class SqliteOperations {
 
     synchronized CancelResult cancel(OperationId id) {
         if (id == null) {
-            throw error(Code.INVALID_INPUT, "Operation ID is required");
+            throw error(ErrorCode.INVALID_INPUT, "Operation ID is required");
         }
         if (active == null) {
             if (id.equals(lastFinished)) {
@@ -63,7 +63,7 @@ final class SqliteOperations {
 
     private synchronized Active begin(SQLiteConnection connection, OperationId id, Duration timeout) {
         if (active != null) {
-            throw error(Code.CONFLICT, "Another SQLite operation is active");
+            throw error(ErrorCode.CONFLICT, "Another SQLite operation is active");
         }
         active = new Active(connection, id, timeout, id.equals(earlyCancellation));
         earlyCancellation = null;
@@ -104,10 +104,10 @@ final class SqliteOperations {
 
         void checkStopped() {
             if (cancelled) {
-                throw error(Code.CANCELLED, "SQLite operation was cancelled");
+                throw error(ErrorCode.CANCELLED, "SQLite operation was cancelled");
             }
             if (timedOut()) {
-                throw error(Code.BUSY_TIMEOUT, "SQLite operation timed out");
+                throw error(ErrorCode.BUSY_TIMEOUT, "SQLite operation timed out");
             }
         }
 
