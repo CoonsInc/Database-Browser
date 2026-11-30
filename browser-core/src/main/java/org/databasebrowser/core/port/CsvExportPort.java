@@ -1,10 +1,10 @@
 package org.databasebrowser.core.port;
 
-import org.databasebrowser.core.domain.Exports.Cancellation;
-import org.databasebrowser.core.domain.Exports.CsvOptions;
-import org.databasebrowser.core.domain.Exports.CsvResult;
-import org.databasebrowser.core.domain.Exports.RowSource;
-import org.databasebrowser.core.domain.Exports.Target;
+import org.databasebrowser.core.domain.export.Cancellation;
+import org.databasebrowser.core.domain.export.CsvOptions;
+import org.databasebrowser.core.domain.export.CsvResult;
+import org.databasebrowser.core.domain.export.RowSource;
+import org.databasebrowser.core.domain.export.Target;
 
 /**
  * Пишет порциями без буферизации всех строк и проверяет отмену.

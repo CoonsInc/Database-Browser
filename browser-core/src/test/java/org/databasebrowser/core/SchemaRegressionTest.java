@@ -9,22 +9,21 @@ import java.util.Optional;
 import org.databasebrowser.core.application.ChangeValidator;
 import org.databasebrowser.core.application.schema.SchemaService;
 import org.databasebrowser.core.application.session.SessionRegistry;
-import org.databasebrowser.core.domain.Changes.ApplyStatus;
-import org.databasebrowser.core.domain.Changes.CreateIndex;
-import org.databasebrowser.core.domain.Changes.CreateTable;
-import org.databasebrowser.core.domain.Connections.Settings;
-import org.databasebrowser.core.domain.Errors.Code;
-import org.databasebrowser.core.domain.Errors.Problem;
-import org.databasebrowser.core.domain.Ids.ObjectId;
-import org.databasebrowser.core.domain.Ids.SessionId;
-import org.databasebrowser.core.domain.Schema.Definition;
-import org.databasebrowser.core.domain.Schema.Direction;
-import org.databasebrowser.core.domain.Schema.Index;
-import org.databasebrowser.core.domain.Schema.IndexTerm;
-import org.databasebrowser.core.domain.Schema.QualifiedName;
-import org.databasebrowser.core.domain.Schema.Snapshot;
-import org.databasebrowser.core.domain.Schema.Table;
-import org.databasebrowser.core.domain.Schema.Unique;
+import org.databasebrowser.core.domain.change.ApplyStatus;
+import org.databasebrowser.core.domain.change.request.CreateIndex;
+import org.databasebrowser.core.domain.change.request.CreateTable;
+import org.databasebrowser.core.domain.error.ErrorCode;
+import org.databasebrowser.core.domain.error.Problem;
+import org.databasebrowser.core.domain.id.ObjectId;
+import org.databasebrowser.core.domain.id.SessionId;
+import org.databasebrowser.core.domain.schema.Definition;
+import org.databasebrowser.core.domain.schema.Direction;
+import org.databasebrowser.core.domain.schema.Index;
+import org.databasebrowser.core.domain.schema.IndexTerm;
+import org.databasebrowser.core.domain.schema.QualifiedName;
+import org.databasebrowser.core.domain.schema.SchemaSnapshot;
+import org.databasebrowser.core.domain.schema.Table;
+import org.databasebrowser.core.domain.schema.constraint.Unique;
 import org.junit.jupiter.api.Test;
 
 class SchemaRegressionTest {
@@ -32,23 +31,25 @@ class SchemaRegressionTest {
     void schemaServiceUsesRegistryAndConsumesPlanOnce() {
         var adapter = new CoreUseCasesTest.Fake();
         try (var sessions = new SessionRegistry(List.of(adapter))) {
-            var schema = new SchemaService(sessions, (target, text, options) -> {});
+            var schema = new SchemaService.Factory(sessions, (target, text, options) -> {});
             SessionId first = sessions.connect(
-                new Settings(adapter.id(), "first", Map.of(), Map.of())).id();
+                CoreUseCasesTest.settings("first")).id();
             SessionId second = sessions.connect(
-                new Settings(adapter.id(), "second", Map.of(), Map.of())).id();
-            assertEquals(1, schema.supportedTypes(first).size());
+                CoreUseCasesTest.settings("second")).id();
+            var firstSchema = schema.forSession(first);
+            var secondSchema = schema.forSession(second);
+            assertEquals(1, firstSchema.supportedTypes().size());
 
-            var preview = schema.prepareChange(first,
+            var preview = firstSchema.prepareChange(
                 new CreateTable(CoreUseCasesTest.table(first, "draft")));
             var planId = preview.plan().orElseThrow().id();
-            CoreUseCasesTest.code(Code.WRONG_SESSION, () -> schema.applyChange(second, planId));
-            assertEquals(ApplyStatus.APPLIED, schema.applyChange(first, planId).status());
-            CoreUseCasesTest.code(Code.ALREADY_APPLIED, () -> schema.applyChange(first, planId));
+            CoreUseCasesTest.code(ErrorCode.WRONG_SESSION, () -> secondSchema.applyChange(planId));
+            assertEquals(ApplyStatus.APPLIED, firstSchema.applyChange(planId).status());
+            CoreUseCasesTest.code(ErrorCode.ALREADY_APPLIED, () -> firstSchema.applyChange(planId));
 
             sessions.disconnect(first);
-            CoreUseCasesTest.code(Code.UNKNOWN_SESSION, () -> schema.readSchema(first));
-            assertEquals(second, schema.readSchema(second).session());
+            CoreUseCasesTest.code(ErrorCode.UNKNOWN_SESSION, firstSchema::readSchema);
+            assertEquals(second, secondSchema.readSchema().session());
         }
     }
 
@@ -73,25 +74,25 @@ class SchemaRegressionTest {
     void delegatesIndexCreationOnTableWithReadOnlyDefinition() {
         CoreUseCasesTest.Fake adapter = new CoreUseCasesTest.Fake() {
             @Override
-            public Snapshot readSchema(SessionId session) {
+            public SchemaSnapshot readSchema(SessionId session) {
                 Table table = CoreUseCasesTest.table(session, "existing");
                 Definition definition = new Definition(Optional.of("source"), Map.of(), false);
                 Table readOnly = new Table(table.id(), table.name(), table.columns(),
                     table.constraints(), definition);
-                return new Snapshot(session, id(), tokens.get(session), List.of(), List.of(readOnly),
+                return new SchemaSnapshot(session, id(), tokens.get(session), List.of(), List.of(readOnly),
                     CoreUseCasesTest.DEPS);
             }
         };
         try (var sessions = new SessionRegistry(List.of(adapter))) {
-            var schema = new SchemaService(sessions, (target, text, options) -> {});
+            var schema = new SchemaService.Factory(sessions, (target, text, options) -> {});
             SessionId session = sessions.connect(
-                new Settings(adapter.id(), "db", Map.of(), Map.of())).id();
+                CoreUseCasesTest.settings("db")).id();
             var index = new Index(new ObjectId(session, "new-index"),
                 new QualifiedName(Optional.empty(), Optional.empty(), "new_index"),
                 new ObjectId(session, "existing"), false,
                 List.of(new IndexTerm(Optional.of("id"), Optional.empty(), Direction.ASC,
                     Optional.empty())), Optional.empty(), CoreUseCasesTest.DEFINITION);
-            var prepared = schema.prepareChange(session, new CreateIndex(index));
+            var prepared = schema.forSession(session).prepareChange(new CreateIndex(index));
             assertTrue(prepared.plan().isPresent());
             assertEquals(1, adapter.prepares);
         }

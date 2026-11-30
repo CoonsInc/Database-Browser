@@ -2,7 +2,7 @@ package org.databasebrowser.core.application.schema;
 
 import static org.databasebrowser.core.application.schema.SchemaService.checkOwner;
 import static org.databasebrowser.core.application.schema.SchemaService.snapshot;
-import static org.databasebrowser.core.domain.Errors.error;
+import static org.databasebrowser.core.domain.error.Errors.error;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -12,60 +12,48 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import org.databasebrowser.core.application.ChangeValidator;
 import org.databasebrowser.core.application.session.SessionRegistry.SessionState;
-import org.databasebrowser.core.application.session.SessionRegistry;
-import org.databasebrowser.core.domain.Changes.AddColumn;
-import org.databasebrowser.core.domain.Changes.AddConstraint;
-import org.databasebrowser.core.domain.Changes.AlterColumn;
-import org.databasebrowser.core.domain.Changes.AlterView;
-import org.databasebrowser.core.domain.Changes.ApplyResult;
-import org.databasebrowser.core.domain.Changes.CreateIndex;
-import org.databasebrowser.core.domain.Changes.CreateTable;
-import org.databasebrowser.core.domain.Changes.CreateView;
-import org.databasebrowser.core.domain.Changes.DropColumn;
-import org.databasebrowser.core.domain.Changes.DropConstraint;
-import org.databasebrowser.core.domain.Changes.DropIndex;
-import org.databasebrowser.core.domain.Changes.DropTable;
-import org.databasebrowser.core.domain.Changes.DropView;
-import org.databasebrowser.core.domain.Changes.Plan;
-import org.databasebrowser.core.domain.Changes.Preparation;
-import org.databasebrowser.core.domain.Changes.Prepared;
-import org.databasebrowser.core.domain.Changes.Request;
-import org.databasebrowser.core.domain.Connections.IdentifierRules;
-import org.databasebrowser.core.domain.Connections.Support;
-import org.databasebrowser.core.domain.Errors.Code;
-import org.databasebrowser.core.domain.Errors.Problem;
-import org.databasebrowser.core.domain.Errors.Severity;
-import org.databasebrowser.core.domain.Ids.ChangePlanId;
-import org.databasebrowser.core.domain.Ids.ObjectId;
-import org.databasebrowser.core.domain.Ids.SessionId;
-import org.databasebrowser.core.domain.Schema.Column;
-import org.databasebrowser.core.domain.Schema.Constraint;
-import org.databasebrowser.core.domain.Schema.ForeignKey;
-import org.databasebrowser.core.domain.Schema.Index;
-import org.databasebrowser.core.domain.Schema.PrimaryKey;
-import org.databasebrowser.core.domain.Schema.SchemaObject;
-import org.databasebrowser.core.domain.Schema.Snapshot;
-import org.databasebrowser.core.domain.Schema.Table;
-import org.databasebrowser.core.domain.Schema.Unique;
-import org.databasebrowser.core.domain.Schema.View;
+import org.databasebrowser.core.domain.change.ApplyResult;
+import org.databasebrowser.core.domain.change.plan.ChangePlan;
+import org.databasebrowser.core.domain.change.plan.Preparation;
+import org.databasebrowser.core.domain.change.plan.PreparedChange;
+import org.databasebrowser.core.domain.change.request.AddColumn;
+import org.databasebrowser.core.domain.change.request.AddConstraint;
+import org.databasebrowser.core.domain.change.request.AlterColumn;
+import org.databasebrowser.core.domain.change.request.AlterView;
+import org.databasebrowser.core.domain.change.request.ChangeRequest;
+import org.databasebrowser.core.domain.change.request.CreateIndex;
+import org.databasebrowser.core.domain.change.request.CreateTable;
+import org.databasebrowser.core.domain.change.request.CreateView;
+import org.databasebrowser.core.domain.change.request.DropColumn;
+import org.databasebrowser.core.domain.change.request.DropConstraint;
+import org.databasebrowser.core.domain.change.request.DropIndex;
+import org.databasebrowser.core.domain.change.request.DropTable;
+import org.databasebrowser.core.domain.change.request.DropView;
+import org.databasebrowser.core.domain.connection.IdentifierRules;
+import org.databasebrowser.core.domain.connection.Support;
+import org.databasebrowser.core.domain.error.ErrorCode;
+import org.databasebrowser.core.domain.error.Problem;
+import org.databasebrowser.core.domain.error.Severity;
+import org.databasebrowser.core.domain.id.ChangePlanId;
+import org.databasebrowser.core.domain.id.ObjectId;
+import org.databasebrowser.core.domain.id.SessionId;
+import org.databasebrowser.core.domain.schema.Column;
+import org.databasebrowser.core.domain.schema.Index;
+import org.databasebrowser.core.domain.schema.SchemaObject;
+import org.databasebrowser.core.domain.schema.SchemaSnapshot;
+import org.databasebrowser.core.domain.schema.Table;
+import org.databasebrowser.core.domain.schema.View;
+import org.databasebrowser.core.domain.schema.constraint.Constraint;
+import org.databasebrowser.core.domain.schema.constraint.ForeignKey;
+import org.databasebrowser.core.domain.schema.constraint.PrimaryKey;
+import org.databasebrowser.core.domain.schema.constraint.Unique;
 
 /** Готовит и применяет изменения схемы по подтверждённому плану. */
 final class SchemaChanges {
-    private final SessionRegistry sessions;
     private final Map<ChangePlanId, StoredPlan> plans = new ConcurrentHashMap<>();
 
-    /** Выполняет изменения под блокировкой общей сессии. */
-    SchemaChanges(SessionRegistry sessions) {
-        this.sessions = sessions;
-    }
-
-    /** Создаёт предпросмотр изменения без записи в БД. */
-    Preparation prepareChange(SessionId id, Request request) {
-        return sessions.work(id, state -> prepareChange(state, request));
-    }
-
     /** Проверяет черновик и сохраняет выданный адаптером рецепт. */
-    private Preparation prepareChange(SessionState state, Request request) {
+    Preparation prepareChange(SessionState state, ChangeRequest request) {
         var validator = new ChangeValidator(state.identifierRules());
         List<Problem> issues = validator.validate(request);
         if (!issues.isEmpty()) {
@@ -76,53 +64,48 @@ final class SchemaChanges {
         ChangeTarget target = changeTarget(request);
         target.checkOwners(session);
         if (state.ports().info().getCapabilities(session).support(request.kind()) == Support.UNSUPPORTED) {
-            throw error(Code.UNSUPPORTED, "Schema operation is unsupported");
+            throw error(ErrorCode.UNSUPPORTED, "Schema operation is unsupported");
         }
 
-        Snapshot schema = snapshot(state);
+        SchemaSnapshot schema = snapshot(state);
         List<Problem> contextual = validateChangeContext(request, target, schema,
             validator, state.identifierRules());
         if (!contextual.isEmpty()) {
             return new Preparation(Optional.empty(), contextual);
         }
 
-        Prepared prepared = state.ports().changes().prepareChange(session, request);
-        Plan plan = prepared.preview();
+        PreparedChange prepared = state.ports().changes().prepareChange(session, request);
+        ChangePlan plan = prepared.preview();
         if (!plan.session().equals(session) || !plan.request().equals(request)
             || !plan.schemaToken().equals(schema.stateToken())) {
-            throw error(Code.CONFLICT, "Prepared plan differs from requested context; refresh preview");
+            throw error(ErrorCode.CONFLICT, "Prepared plan differs from requested context; refresh preview");
         }
 
         if (plans.putIfAbsent(plan.id(), new StoredPlan(session, prepared)) != null) {
-            throw error(Code.INTERNAL, "Adapter reused plan ID");
+            throw error(ErrorCode.INTERNAL, "Adapter reused plan ID");
         }
         return new Preparation(Optional.of(plan), plan.problems());
     }
 
-    /** Применяет подтверждённый план указанной сессии. */
-    ApplyResult applyChange(SessionId id, ChangePlanId planId) {
-        return sessions.work(id, state -> applyChange(state, planId));
-    }
-
     /** Расходует план и передаёт адаптеру сохранённый рецепт. */
-    private ApplyResult applyChange(SessionState state, ChangePlanId id) {
+    ApplyResult applyChange(SessionState state, ChangePlanId id) {
         StoredPlan stored = id == null ? null : plans.get(id);
         if (stored == null) {
-            throw error(Code.NOT_FOUND, "Unknown prepared plan");
+            throw error(ErrorCode.NOT_FOUND, "Unknown prepared plan");
         }
 
         SessionId session = state.session().id();
         if (!stored.owner.equals(session)) {
-            throw error(Code.WRONG_SESSION, "Plan belongs to another session");
+            throw error(ErrorCode.WRONG_SESSION, "Plan belongs to another session");
         }
 
-        Prepared prepared = stored.prepared;
+        PreparedChange prepared = stored.prepared;
         if (prepared == null) {
-            throw error(Code.ALREADY_APPLIED, "Plan has already been attempted; prepare a new preview");
+            throw error(ErrorCode.ALREADY_APPLIED, "Plan has already been attempted; prepare a new preview");
         }
-        Plan plan = prepared.preview();
+        ChangePlan plan = prepared.preview();
         if (!plan.applicable() || plan.problems().stream().anyMatch(p -> p.severity() == Severity.ERROR)) {
-            throw error(Code.CONSTRAINT, "Plan cannot be applied");
+            throw error(ErrorCode.CONSTRAINT, "Plan cannot be applied");
         }
 
         // Расходуем план до вызова адаптера, чтобы исключить повтор при сбое связи.
@@ -131,7 +114,7 @@ final class SchemaChanges {
     }
 
     /** Определяет объект схемы и идентификатор черновика. */
-    private static ChangeTarget changeTarget(Request request) {
+    private static ChangeTarget changeTarget(ChangeRequest request) {
         if (request instanceof CreateTable x) {
             return new ChangeTarget(null, x.table().id());
         }
@@ -172,11 +155,11 @@ final class SchemaChanges {
             return new ChangeTarget(x.view(), null);
         }
 
-        throw error(Code.INTERNAL, "Unknown request");
+        throw error(ErrorCode.INTERNAL, "Unknown request");
     }
 
     /** Проверяет изменение на снимке существующей схемы. */
-    private static List<Problem> validateChangeContext(Request request, ChangeTarget target, Snapshot snapshot,
+    private static List<Problem> validateChangeContext(ChangeRequest request, ChangeTarget target, SchemaSnapshot snapshot,
         ChangeValidator validator, IdentifierRules rules) {
         if (target.existing() == null) {
             return List.of();
@@ -185,10 +168,10 @@ final class SchemaChanges {
         SchemaObject object = snapshot.objects().stream()
             .filter(candidate -> candidate.id().equals(target.existing()))
             .findFirst()
-            .orElseThrow(() -> error(Code.NOT_FOUND, "Schema object not found"));
+            .orElseThrow(() -> error(ErrorCode.NOT_FOUND, "Schema object not found"));
 
         if (!(request instanceof CreateIndex) && !object.definition().editable()) {
-            throw error(Code.UNSUPPORTED, "Object contains unsupported constructs");
+            throw error(ErrorCode.UNSUPPORTED, "Object contains unsupported constructs");
         }
 
         boolean tableRequest = request instanceof AddColumn || request instanceof AlterColumn
@@ -198,7 +181,7 @@ final class SchemaChanges {
         if (tableRequest && !(object instanceof Table)
             || request instanceof DropIndex && !(object instanceof Index)
             || (request instanceof DropView || request instanceof AlterView) && !(object instanceof View)) {
-            throw error(Code.INVALID_INPUT, "Wrong schema object kind");
+            throw error(ErrorCode.INVALID_INPUT, "Wrong schema object kind");
         }
         if (!(object instanceof Table t) || request instanceof CreateIndex) {
             return List.of();
@@ -218,7 +201,7 @@ final class SchemaChanges {
                 }
             }
             if (pos < 0) {
-                throw error(Code.NOT_FOUND, "Column not found");
+                throw error(ErrorCode.NOT_FOUND, "Column not found");
             }
             cols.set(pos, x.desired());
             for (int j = 0; j < constraints.size(); j++) {
@@ -231,7 +214,7 @@ final class SchemaChanges {
             boolean removed =
                 cols.removeIf(c -> rules.equivalent(c.name(), x.column()));
             if (!removed) {
-                throw error(Code.NOT_FOUND, "Column not found");
+                throw error(ErrorCode.NOT_FOUND, "Column not found");
             }
         }
         if (request instanceof AddConstraint x) {
@@ -243,7 +226,7 @@ final class SchemaChanges {
                     .filter(n -> rules.equivalent(n, x.constraintName()))
                     .isPresent());
             if (!removed) {
-                throw error(Code.NOT_FOUND, "Constraint not found");
+                throw error(ErrorCode.NOT_FOUND, "Constraint not found");
             }
         }
 
@@ -295,9 +278,9 @@ final class SchemaChanges {
     /** Хранит рецепт плана до попытки применения. */
     private static final class StoredPlan {
         final SessionId owner;
-        Prepared prepared;
+        PreparedChange prepared;
 
-        StoredPlan(SessionId owner, Prepared prepared) {
+        StoredPlan(SessionId owner, PreparedChange prepared) {
             this.owner = owner;
             this.prepared = prepared;
         }
