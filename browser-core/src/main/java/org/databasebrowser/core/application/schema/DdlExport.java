@@ -1,51 +1,89 @@
 package org.databasebrowser.core.application.schema;
 
-import static org.databasebrowser.core.application.AdapterCalls.safelyRun;
-import static org.databasebrowser.core.application.schema.SchemaService.checkOwner;
-import static org.databasebrowser.core.application.schema.SchemaService.snapshot;
-import static org.databasebrowser.core.domain.error.Errors.error;
+import java.util.ArrayDeque;
+import java.util.Collection;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import org.databasebrowser.core.domain.Database;
+import org.databasebrowser.core.domain.Schema;
+import org.databasebrowser.core.domain.Table;
+import org.databasebrowser.core.domain.Trigger;
+import org.databasebrowser.core.domain.View;
+import org.databasebrowser.core.port.DdlExporter;
+import org.databasebrowser.core.port.schema.ObjectKind;
+import org.databasebrowser.core.port.schema.SchemaObjectRef;
 
-import org.databasebrowser.core.application.session.SessionRegistry.SessionState;
-import org.databasebrowser.core.domain.error.ErrorCode;
-import org.databasebrowser.core.domain.export.Ddl;
-import org.databasebrowser.core.domain.export.DdlOptions;
-import org.databasebrowser.core.domain.export.Target;
-import org.databasebrowser.core.domain.export.TextOptions;
-import org.databasebrowser.core.domain.id.ObjectId;
-import org.databasebrowser.core.domain.schema.SchemaSnapshot;
-import org.databasebrowser.core.port.TextFilePort;
-
-/** Формирует DDL из снимка и сохраняет показанный SQL. */
 final class DdlExport {
-    private final TextFilePort textFiles;
+    private DdlExport() {}
 
-    DdlExport(TextFilePort textFiles) {
-        this.textFiles = textFiles;
-    }
+    static DdlPreview preview(UUID session, Database snapshot, SchemaCatalog catalog, DdlExporter exporter,
+        Collection<SchemaObjectRef> selection, boolean includeDependencies) {
+        Set<SchemaObjectRef> selected = new LinkedHashSet<>();
+        selection.forEach(object -> selected.add(catalog.require(object).object()));
 
-    /** Готовит SQL для выбранных объектов или всей схемы. */
-    Ddl previewDdl(SessionState state, DdlOptions options) {
-        if (options == null || options.dependencies() == null
-            || options.wholeSchema() != options.selected().isEmpty()) {
-            throw error(ErrorCode.INVALID_INPUT, "Select whole schema or a nonempty object set");
-        }
-
-        SchemaSnapshot snapshot = snapshot(state);
-        for (ObjectId object : options.selected()) {
-            checkOwner(state.session().id(), object);
-            if (snapshot.objects().stream().noneMatch(candidate -> candidate.id().equals(object))) {
-                throw error(ErrorCode.NOT_FOUND, "Selected export object not found");
+        var queue = new ArrayDeque<>(selected);
+        Set<String> warnings = new LinkedHashSet<>();
+        while (!queue.isEmpty()) {
+            var object = queue.removeFirst();
+            if (catalog.require(object).sql() == null && object.kind() != ObjectKind.INDEX) {
+                warnings.add("Нет исходного определения " + display(object));
+            }
+            if (SchemaCatalog.hasSqlReferences(object)) {
+                warnings.add("Проверьте SQL-зависимости " + display(object));
+            }
+            for (var required : catalog.requires(object)) {
+                if (selected.contains(required)) {
+                    continue;
+                }
+                if (includeDependencies && catalog.find(required) != null) {
+                    selected.add(required);
+                    queue.addLast(required);
+                } else {
+                    warnings.add("Требуется " + display(required));
+                }
             }
         }
 
-        return state.ports().ddl().generateDdl(snapshot, options);
+        Database filtered = filter(session, snapshot, selected);
+        warnings.addAll(exporter.warnings(filtered));
+        return new DdlPreview(exporter.export(filtered), List.copyOf(warnings), warnings.isEmpty());
     }
 
-    /** Сохраняет текст уже показанного предпросмотра. */
-    void saveDdlPreview(Ddl preview, Target target, TextOptions options) {
-        if (preview == null || target == null || options == null || options.charset() == null) {
-            throw error(ErrorCode.INVALID_INPUT, "DDL, target and text options are required");
-        }
-        safelyRun(() -> textFiles.writeText(target, preview.sql(), options));
+    private static Database filter(UUID session, Database snapshot, Set<SchemaObjectRef> selected) {
+        return new Database(snapshot.schemas().stream().map(schema -> new Schema(schema.name(),
+            schema.tables().stream().map(table -> filteredTable(session, schema, table, selected))
+                .filter(table -> table.sourceSql() != null || !table.indexes().isEmpty() || !table.triggers().isEmpty())
+                .toList(),
+            schema.views().stream().map(view -> filteredView(session, schema, view, selected))
+                .filter(view -> view.sourceSql() != null || !view.triggers().isEmpty()).toList(),
+            schema.unattachedTriggers().stream().filter(trigger -> selectedTrigger(session, trigger, selected)).toList()))
+            .filter(schema -> !schema.tables().isEmpty() || !schema.views().isEmpty() || !schema.unattachedTriggers().isEmpty())
+            .toList());
+    }
+
+    private static Table filteredTable(UUID session, Schema schema, Table table, Set<SchemaObjectRef> selected) {
+        boolean include = selected.contains(new SchemaObjectRef(session, schema.name(), ObjectKind.TABLE, table.name()));
+        return new Table(table.name(), table.columns(), table.constraints(),
+            table.triggers().stream().filter(trigger -> selectedTrigger(session, trigger, selected)).toList(),
+            table.indexes().stream().filter(index ->
+                selected.contains(new SchemaObjectRef(session, schema.name(), ObjectKind.INDEX, index.name()))).toList(),
+            include ? table.sourceSql() : null);
+    }
+
+    private static View filteredView(UUID session, Schema schema, View view, Set<SchemaObjectRef> selected) {
+        boolean include = selected.contains(new SchemaObjectRef(session, schema.name(), ObjectKind.VIEW, view.name()));
+        return new View(view.name(), view.query(), view.columns(),
+            view.triggers().stream().filter(trigger -> selectedTrigger(session, trigger, selected)).toList(),
+            include ? view.sourceSql() : null);
+    }
+
+    private static boolean selectedTrigger(UUID session, Trigger trigger, Set<SchemaObjectRef> selected) {
+        return selected.contains(new SchemaObjectRef(session, trigger.sourceSchema(), ObjectKind.TRIGGER, trigger.name()));
+    }
+
+    private static String display(SchemaObjectRef object) {
+        return object.schema() + "." + object.name();
     }
 }

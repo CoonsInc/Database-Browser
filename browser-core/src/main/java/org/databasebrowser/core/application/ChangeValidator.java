@@ -2,284 +2,233 @@ package org.databasebrowser.core.application;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
-import org.databasebrowser.core.domain.change.request.AddColumn;
-import org.databasebrowser.core.domain.change.request.AddConstraint;
-import org.databasebrowser.core.domain.change.request.AlterColumn;
-import org.databasebrowser.core.domain.change.request.AlterView;
-import org.databasebrowser.core.domain.change.request.ChangeRequest;
-import org.databasebrowser.core.domain.change.request.CreateIndex;
-import org.databasebrowser.core.domain.change.request.CreateTable;
-import org.databasebrowser.core.domain.change.request.CreateView;
-import org.databasebrowser.core.domain.change.request.DropColumn;
-import org.databasebrowser.core.domain.change.request.DropConstraint;
-import org.databasebrowser.core.domain.change.request.DropIndex;
-import org.databasebrowser.core.domain.change.request.DropTable;
-import org.databasebrowser.core.domain.change.request.DropView;
-import org.databasebrowser.core.domain.connection.IdentifierRules;
-import org.databasebrowser.core.domain.error.Problem;
-import org.databasebrowser.core.domain.schema.Column;
-import org.databasebrowser.core.domain.schema.Index;
-import org.databasebrowser.core.domain.schema.IndexTerm;
-import org.databasebrowser.core.domain.schema.QualifiedName;
-import org.databasebrowser.core.domain.schema.Table;
-import org.databasebrowser.core.domain.schema.View;
-import org.databasebrowser.core.domain.schema.constraint.Check;
-import org.databasebrowser.core.domain.schema.constraint.Constraint;
-import org.databasebrowser.core.domain.schema.constraint.ForeignKey;
-import org.databasebrowser.core.domain.schema.constraint.PrimaryKey;
-import org.databasebrowser.core.domain.schema.constraint.Unique;
+import java.util.function.BiPredicate;
+import org.databasebrowser.core.application.schema.FormProblem;
+import org.databasebrowser.core.domain.Column;
+import org.databasebrowser.core.domain.Constraint;
+import org.databasebrowser.core.domain.Table;
+import org.databasebrowser.core.domain.columns.DefaultValue;
+import org.databasebrowser.core.domain.columns.GeneratedValue;
+import org.databasebrowser.core.domain.constraints.ColumnsDetail;
+import org.databasebrowser.core.domain.constraints.ExpressionDetail;
+import org.databasebrowser.core.domain.constraints.ReferenceDetail;
+import org.databasebrowser.core.port.schema.*;
 
-/** Проверяет черновики изменений схемы. */
 public final class ChangeValidator {
-    private final IdentifierRules names;
+    private final BiPredicate<String, String> sameIdentifier;
 
-    /** Принимает правила сравнения имён выбранного адаптера. */
-    public ChangeValidator(IdentifierRules names) {
-        this.names = Objects.requireNonNull(names);
+    public ChangeValidator(BiPredicate<String, String> sameIdentifier) {
+        this.sameIdentifier = sameIdentifier;
     }
 
-    /** Возвращает ошибки черновика с путями до полей. */
-    public List<Problem> validate(ChangeRequest request) {
-        List<Problem> problems = new ArrayList<>();
-        if (request == null) {
-            problems.add(Problem.error("required", "request", "Change is required"));
-        } else if (request instanceof CreateTable change) {
-            table(change.table(), problems);
-        } else if (request instanceof AddColumn change) {
-            required(change.table(), "table", problems);
-            column(change.column(), "column", problems);
-        } else if (request instanceof AlterColumn change) {
-            required(change.table(), "table", problems);
-            text(change.originalName(), "originalName", problems);
-            column(change.desired(), "desired", problems);
-        } else if (request instanceof DropColumn change) {
-            required(change.table(), "table", problems);
-            text(change.column(), "column", problems);
-        } else if (request instanceof AddConstraint change) {
-            required(change.table(), "table", problems);
-            constraint(change.constraint(), null, "constraint", problems);
-        } else if (request instanceof DropConstraint change) {
-            required(change.table(), "table", problems);
-            text(change.constraintName(), "constraintName", problems);
-        } else if (request instanceof CreateIndex change) {
-            index(change.index(), problems);
-        } else if (request instanceof CreateView change) {
-            view(change.view(), problems);
-        } else if (request instanceof AlterView change) {
-            required(change.original(), "original", problems);
-            view(change.desired(), problems);
-        } else if (request instanceof DropTable change) {
-            required(change.table(), "table", problems);
-        } else if (request instanceof DropIndex change) {
-            required(change.index(), "index", problems);
-        } else if (request instanceof DropView change) {
-            required(change.view(), "view", problems);
+    public List<FormProblem> validate(SchemaEdit edit, Table existing) {
+        List<FormProblem> problems = new ArrayList<>();
+        if (edit == null || edit.target() == null) {
+            add(problems, "required", "target", "Укажите объект изменения");
+            return problems;
         }
 
-        return List.copyOf(problems);
-    }
-
-    // Проверки объектов схемы.
-
-    /** Проверяет колонки и ограничения черновика таблицы. */
-    private void table(Table table, List<Problem> problems) {
-        if (!required(table, "table", problems)) {
-            return;
-        }
-
-        required(table.id(), "table.id", problems);
-        name(table.name(), "table.name", problems);
-        if (table.columns().isEmpty()) {
-            problems.add(Problem.error("empty", "table.columns", "At least one column is required"));
-        }
-
-        List<String> columnNames = new ArrayList<>();
-        for (int i = 0; i < table.columns().size(); i++) {
-            Column column = table.columns().get(i);
-            column(column, "table.columns[" + i + "]", problems);
-            columnNames.add(column.name());
-        }
-        duplicates(columnNames, "table.columns", problems);
-
-        long primaryKeys = table.constraints().stream().filter(PrimaryKey.class::isInstance).count();
-        if (primaryKeys > 1) {
-            problems.add(Problem.error("multiple_primary_keys", "table.constraints",
-                "Only one primary key is allowed"));
-        }
-
-        List<String> constraintNames = new ArrayList<>();
-        for (int i = 0; i < table.constraints().size(); i++) {
-            Constraint constraint = table.constraints().get(i);
-            constraint(constraint, columnNames, "table.constraints[" + i + "]", problems);
-            // Сохраняем исходный номер строки для ошибок формы.
-            constraintNames.add(constraint.name() == null ? null : constraint.name().orElse(null));
-        }
-        duplicates(constraintNames, "table.constraints", problems);
-    }
-
-    /** Проверяет имя, объявленный тип и значение по умолчанию. */
-    private void column(Column column, String path, List<Problem> problems) {
-        if (!required(column, path, problems)) {
-            return;
-        }
-
-        text(column.name(), path + ".name", problems);
-        if (required(column.type(), path + ".type", problems) && column.type().declared()) {
-            text(column.type().name(), path + ".type.name", problems);
-            textList(column.type().parameters(), path + ".type.parameters", problems);
-        }
-
-        if (column.defaultExpression() == null) {
-            problems.add(Problem.error("required", path + ".defaultExpression",
-                "Use Optional.empty for absent DEFAULT"));
-        } else {
-            column.defaultExpression().ifPresent(s -> text(s, path + ".defaultExpression", problems));
-        }
-    }
-
-    /** Проверяет структуру ограничения и доступные колонки. */
-    private void constraint(Constraint constraint, List<String> available, String path,
-        List<Problem> problems) {
-        if (!required(constraint, path, problems)) {
-            return;
-        }
-
-        if (constraint.name() == null) {
-            problems.add(Problem.error("required", path + ".name",
-                "Use Optional.empty for unnamed constraint"));
-        } else {
-            constraint.name().ifPresent(s -> text(s, path + ".name", problems));
-        }
-
-        if (constraint instanceof Check check) {
-            text(check.expression(), path + ".expression", problems);
-        } else if (constraint instanceof PrimaryKey key) {
-            columns(key.columns(), available, path, problems);
-        } else if (constraint instanceof Unique key) {
-            columns(key.columns(), available, path, problems);
-        } else if (constraint instanceof ForeignKey key) {
-            columns(key.columns(), available, path, problems);
-            name(key.referencedTable(), path + ".referencedTable", problems);
-            String referenced = path + ".referencedColumns";
-            if (key.columns().size() != key.referencedColumns().size()) {
-                problems.add(Problem.error("foreign_key_arity", referenced,
-                    "Foreign key column counts differ"));
+        text(edit.target().schema(), "target.schema", problems);
+        text(edit.target().name(), "target.name", problems);
+        if (edit instanceof TableEdit change) {
+            if (change.kind() == ChangeKind.CREATE_TABLE) {
+                table(change.table(), problems);
             }
-            duplicates(key.referencedColumns(), referenced, problems);
-            textList(key.referencedColumns(), referenced, problems);
-            required(key.onDelete(), path + ".onDelete", problems);
-            required(key.onUpdate(), path + ".onUpdate", problems);
-        }
-    }
-
-    /** Проверяет список колонок ограничения и ссылки на таблицу. */
-    private void columns(List<String> columns, List<String> available, String path,
-        List<Problem> problems) {
-        String columnsPath = path + ".columns";
-        if (columns.isEmpty()) {
-            problems.add(Problem.error("empty", columnsPath, "Columns are required"));
-        }
-        duplicates(columns, columnsPath, problems);
-        for (int i = 0; i < columns.size(); i++) {
-            String column = columns.get(i);
-            String field = columnsPath + "[" + i + "]";
-            text(column, field, problems);
-            if (available != null && available.stream().noneMatch(name -> equivalent(name, column))) {
-                problems.add(Problem.error("unknown_column", field, "Unknown column: " + column));
+        } else if (edit instanceof ColumnEdit change) {
+            if (change.kind() != ChangeKind.DROP_COLUMN) {
+                column(change.column(), "column", problems);
             }
-        }
-    }
-
-    /** Проверяет поля индекса и состав его элементов. */
-    private void index(Index index, List<Problem> problems) {
-        if (!required(index, "index", problems)) {
-            return;
-        }
-
-        required(index.id(), "index.id", problems);
-        required(index.table(), "index.table", problems);
-        name(index.name(), "index.name", problems);
-        if (index.terms().isEmpty()) {
-            problems.add(Problem.error("empty", "index.terms", "Index terms are required"));
-        }
-
-        for (int i = 0; i < index.terms().size(); i++) {
-            IndexTerm term = index.terms().get(i);
-            String path = "index.terms[" + i + "]";
-            if (term.column().isPresent() == term.expression().isPresent()) {
-                problems.add(Problem.error("index_term", path,
-                    "Exactly one of column and expression is required"));
+            if (change.kind() != ChangeKind.ADD_COLUMN) {
+                text(change.existingName(), "originalName", problems);
+                if (existing != null && knownName(change.existingName())
+                    && !contains(names(existing), change.existingName())) {
+                    add(problems, "unknown_column", "originalName", "Столбец не найден");
+                }
             }
-            term.column().ifPresent(s -> text(s, path + ".column", problems));
-            term.expression().ifPresent(s -> text(s, path + ".expression", problems));
-            required(term.direction(), path + ".direction", problems);
-        }
-    }
-
-    /** Проверяет имя, запрос и список колонок представления. */
-    private void view(View view, List<Problem> problems) {
-        if (!required(view, "view", problems)) {
-            return;
-        }
-
-        required(view.id(), "view.id", problems);
-        name(view.name(), "view.name", problems);
-        text(view.query(), "view.query", problems);
-        duplicates(view.columnNames(), "view.columnNames", problems);
-        textList(view.columnNames(), "view.columnNames", problems);
-    }
-
-    // Проверки полей и имён.
-
-    /** Проверяет имя объекта, каталог и схему при их наличии. */
-    private void name(QualifiedName name, String path, List<Problem> problems) {
-        if (required(name, path, problems)) {
-            text(name.name(), path + ".name", problems);
-            name.namespace().ifPresent(s -> text(s, path + ".namespace", problems));
-            name.catalog().ifPresent(s -> text(s, path + ".catalog", problems));
-        }
-    }
-
-    /** Сравнивает заданные имена по правилам адаптера. */
-    private boolean equivalent(String left, String right) {
-        return left != null && right != null && names.equivalent(left, right);
-    }
-
-    /** Находит дубликаты, сохраняя исходный индекс поля. */
-    private void duplicates(List<String> values, String path, List<Problem> problems) {
-        for (int i = 0; i < values.size(); i++) {
-            String current = values.get(i);
-            for (int j = 0; j < i; j++) {
-                if (equivalent(current, values.get(j))) {
-                    problems.add(Problem.error("duplicate", path + "[" + i + "]",
-                        "Duplicate identifier: " + current));
-                    break;
+            if (existing != null && change.column() != null
+                && duplicateColumn(existing, change)) {
+                add(problems, "duplicate", "column.name", "Столбец уже существует");
+            }
+        } else if (edit instanceof ConstraintEdit change) {
+            if (change.kind() == ChangeKind.ADD_CONSTRAINT) {
+                constraint(change.constraint(), existing == null ? null : names(existing), "constraint", problems);
+                if (existing != null && change.constraint() != null) {
+                    var constraint = change.constraint();
+                    if (constraint.kind().primaryKey()
+                        && existing.constraints().stream().anyMatch(key -> key.kind().primaryKey())) {
+                        add(problems, "multiple_primary_keys", "constraint", "У таблицы уже есть первичный ключ");
+                    }
+                    if (constraint.name() != null && contains(existing.constraints().stream()
+                        .map(Constraint::name).filter(java.util.Objects::nonNull).toList(), constraint.name())) {
+                        add(problems, "duplicate", "constraint.name", "Ограничение уже существует");
+                    }
+                }
+            } else {
+                text(change.existingName(), "constraintName", problems);
+                if (existing != null && knownName(change.existingName()) && !contains(existing.constraints().stream()
+                    .map(Constraint::name).filter(java.util.Objects::nonNull).toList(), change.existingName())) {
+                    add(problems, "not_found", "constraintName", "Ограничение не найдено");
+                }
+            }
+        } else if (edit instanceof IndexEdit change) {
+            if (change.kind() == ChangeKind.CREATE_INDEX) {
+                text(change.tableName(), "index.table", problems);
+                if (change.index() == null) {
+                    add(problems, "required", "index", "Укажите индекс");
+                } else {
+                    text(change.index().name(), "index.name", problems);
+                    if (!knownName(change.index().terms())) {
+                        add(problems, "index_term", "index.terms", "Укажите столбцы или выражения");
+                    }
+                }
+            }
+        } else if (edit instanceof ViewEdit change) {
+            if (change.kind() != ChangeKind.DROP_VIEW) {
+                if (change.view() == null) {
+                    add(problems, "required", "view", "Укажите представление");
+                } else {
+                    text(change.view().name(), "view.name", problems);
+                    text(change.view().query(), "view.query", problems);
+                    checkNames(change.view().columns(), "view.columns", problems);
                 }
             }
         }
+        return problems;
     }
 
-    /** Добавляет ошибку, если обязательное поле отсутствует. */
-    private boolean required(Object value, String path, List<Problem> problems) {
-        if (value != null) {
-            return true;
-        }
-        problems.add(Problem.error("required", path, "Required field"));
-        return false;
+    private boolean duplicateColumn(Table existing, ColumnEdit edit) {
+        return names(existing).stream().anyMatch(name -> sameIdentifier.test(name, edit.column().name())
+            && (edit.kind() == ChangeKind.ADD_COLUMN || !knownName(edit.existingName())
+                || !sameIdentifier.test(name, edit.existingName())));
     }
 
-    /** Проверяет, что строка содержит непробельные символы. */
-    private void text(String value, String path, List<Problem> problems) {
-        if (value == null || value.isBlank()) {
-            problems.add(Problem.error("required", path, "Nonblank value is required"));
+    private void table(Table table, List<FormProblem> problems) {
+        if (table == null) {
+            add(problems, "required", "table", "Укажите таблицу");
+            return;
+        }
+
+        text(table.name(), "table.name", problems);
+        if (table.columns().isEmpty()) {
+            add(problems, "empty", "table.columns", "Добавьте хотя бы один столбец");
+        }
+        var names = names(table);
+        for (int i = 0; i < table.columns().size(); i++) {
+            column(table.columns().get(i), "table.columns[" + i + "]", problems);
+            duplicate(names, i, "table.columns[" + i + "].name", problems);
+        }
+
+        boolean primaryKey = false;
+        List<String> constraints = new ArrayList<>();
+        for (int i = 0; i < table.constraints().size(); i++) {
+            var constraint = table.constraints().get(i);
+            String path = "table.constraints[" + i + "]";
+            constraint(constraint, names, path, problems);
+            if (constraint.kind().primaryKey()) {
+                if (primaryKey) {
+                    add(problems, "multiple_primary_keys", path, "Укажите один первичный ключ");
+                }
+                primaryKey = true;
+            }
+            if (constraint.name() != null) {
+                if (contains(constraints, constraint.name())) {
+                    add(problems, "duplicate", path + ".name", "Имя ограничения уже используется");
+                }
+                constraints.add(constraint.name());
+            }
         }
     }
 
-    /** Проверяет строки списка с отдельным путём для каждой. */
-    private void textList(List<String> values, String path, List<Problem> problems) {
-        for (int i = 0; i < values.size(); i++) {
-            text(values.get(i), path + "[" + i + "]", problems);
+    private void constraint(Constraint constraint, List<String> available, String path, List<FormProblem> problems) {
+        if (constraint == null) {
+            add(problems, "required", path, "Укажите ограничение");
+            return;
         }
+
+        if (constraint.name() != null) {
+            text(constraint.name(), path + ".name", problems);
+        }
+        var detail = constraint.detail();
+        if (detail instanceof ColumnsDetail key) {
+            columns(key.columns(), available, path, problems);
+        } else if (detail instanceof ExpressionDetail expression) {
+            text(expression.expression(), path + ".expression", problems);
+        } else if (detail instanceof ReferenceDetail reference) {
+            text(reference.reference(), path + ".referencedTable", problems);
+            columns(reference.columns(), available, path, problems);
+            checkNames(reference.referencedColumns(), path + ".referencedColumns", problems);
+            if (!reference.referencedColumns().isEmpty()
+                && reference.columns().size() != reference.referencedColumns().size()) {
+                add(problems, "foreign_key_arity", path + ".referencedColumns",
+                    "У внешнего ключа и ссылки должно быть одинаковое число столбцов");
+            }
+        }
+    }
+
+    private void columns(List<String> columns, List<String> available, String path, List<FormProblem> problems) {
+        String field = path + ".columns";
+        if (columns.isEmpty()) {
+            add(problems, "empty", field, "Укажите столбцы ограничения");
+        }
+        checkNames(columns, field, problems);
+        for (int i = 0; i < columns.size(); i++) {
+            String name = columns.get(i);
+            if (available != null && knownName(name) && !contains(available, name)) {
+                add(problems, "unknown_column", field + "[" + i + "]", "Столбец не найден");
+            }
+        }
+    }
+
+    private void checkNames(List<String> names, String path, List<FormProblem> problems) {
+        for (int i = 0; i < names.size(); i++) {
+            String field = path + "[" + i + "]";
+            text(names.get(i), field, problems);
+            duplicate(names, i, field, problems);
+        }
+    }
+
+    private void duplicate(List<String> names, int index, String path, List<FormProblem> problems) {
+        String name = names.get(index);
+        if (knownName(name) && contains(names.subList(0, index), name)) {
+            add(problems, "duplicate", path, "Имя уже используется");
+        }
+    }
+
+    private boolean contains(List<String> names, String name) {
+        return names.stream().anyMatch(existing -> knownName(existing) && sameIdentifier.test(existing, name));
+    }
+
+    private static List<String> names(Table table) {
+        return table.columns().stream().map(Column::name).toList();
+    }
+
+    private static void column(Column column, String path, List<FormProblem> problems) {
+        if (column == null) {
+            add(problems, "required", path, "Укажите столбец");
+            return;
+        }
+        text(column.name(), path + ".name", problems);
+        if (column.type().name() == null || !column.type().name().isEmpty()) {
+            text(column.type().name(), path + ".type.name", problems);
+        }
+        if (column.value() instanceof DefaultValue value) {
+            text(value.expression(), path + ".defaultExpression", problems);
+        } else if (column.value() instanceof GeneratedValue value) {
+            text(value.expression(), path + ".generatedExpression", problems);
+        }
+    }
+
+    private static boolean knownName(String value) {
+        return value != null && !value.isBlank() && value.indexOf(0) == -1;
+    }
+
+    private static void text(String value, String path, List<FormProblem> problems) {
+        if (!knownName(value)) {
+            add(problems, "required", path, "Заполните поле");
+        }
+    }
+
+    private static void add(List<FormProblem> problems, String code, String path, String message) {
+        problems.add(new FormProblem(code, path, message));
     }
 }

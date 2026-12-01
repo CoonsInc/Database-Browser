@@ -1,441 +1,275 @@
 package org.databasebrowser.core.application.sql;
 
-import static org.databasebrowser.core.application.AdapterCalls.safely;
-import static org.databasebrowser.core.application.AdapterCalls.safelyRun;
-import static org.databasebrowser.core.domain.error.Errors.error;
+import static org.databasebrowser.core.application.AdapterCalls.combine;
+import static org.databasebrowser.core.application.AdapterCalls.run;
 
-import java.util.HashSet;
+import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
-import java.util.Set;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.Supplier;
-import org.databasebrowser.core.application.session.SessionRegistry;
-import org.databasebrowser.core.application.session.SessionRegistry.SessionState;
-import org.databasebrowser.core.domain.connection.Capabilities;
+import org.databasebrowser.core.application.AdapterCalls;
+import org.databasebrowser.core.application.session.SessionUseCases;
+import org.databasebrowser.core.domain.error.CoreException;
 import org.databasebrowser.core.domain.error.ErrorCode;
-import org.databasebrowser.core.domain.export.RowScope;
-import org.databasebrowser.core.domain.export.RowSource;
-import org.databasebrowser.core.domain.id.OperationId;
-import org.databasebrowser.core.domain.id.ResultId;
-import org.databasebrowser.core.domain.id.SessionId;
-import org.databasebrowser.core.domain.plan.ExplainMode;
-import org.databasebrowser.core.domain.plan.QueryPlan;
-import org.databasebrowser.core.domain.sql.CancelResult;
-import org.databasebrowser.core.domain.sql.SqlOptions;
-import org.databasebrowser.core.domain.sql.SqlParameter;
-import org.databasebrowser.core.domain.sql.SqlRequest;
-import org.databasebrowser.core.domain.sql.result.ResultColumn;
-import org.databasebrowser.core.domain.sql.result.RowBatch;
-import org.databasebrowser.core.domain.sql.result.SqlExecution;
-import org.databasebrowser.core.port.SqlExecutionPort;
+import org.databasebrowser.core.domain.sql.PlanNode;
+import org.databasebrowser.core.domain.sql.SqlBatch;
+import org.databasebrowser.core.port.QueryPlanReader;
+import org.databasebrowser.core.port.RowScope;
+import org.databasebrowser.core.port.RowSource;
+import org.databasebrowser.core.port.SqlExecutor;
+import org.jspecify.annotations.Nullable;
 
-/** Выполняет SQL и EXPLAIN в одном подключении, управляет отменой и курсорами. */
 public final class SqlService {
-    private final SessionId sessionId;
-    private final Factory shared;
+    private final SessionUseCases session;
+    private final Supplier<SqlExecutor> executor;
+    private final Supplier<QueryPlanReader> plans;
+    private final Map<UUID, SqlOperation> operations = new ConcurrentHashMap<>();
+    private final Map<UUID, SqlResultState> results = new LinkedHashMap<>();
 
-    private SqlService(SessionId sessionId, Factory shared) {
-        this.sessionId = sessionId;
-        this.shared = shared;
+    public SqlService(SessionUseCases session, Supplier<SqlExecutor> executor, Supplier<QueryPlanReader> plans) {
+        this.session = session;
+        this.executor = executor;
+        this.plans = plans;
     }
 
-    /** Закрепляет идентификатор операции за подключением до запуска. */
-    public OperationId newOperationId() {
-        OperationId id;
-        do {
-            id = new OperationId(UUID.randomUUID());
-        } while (shared.operations.putIfAbsent(id, new SqlActivity(sessionId)) != null);
+    public UUID newOperationId() {
+        UUID id = session.newId();
+        operations.put(id, new SqlOperation());
         return id;
     }
 
-    /** Выполняет SQL и возвращает первую порцию или результат команды. */
-    public SqlExecution execute(SqlRequest request) {
-        return runSql(request, (state, activity, capabilities) ->
-            activity.run(state, request.operationId(), () -> {
-                SqlExecution execution = state.ports().sql().execute(sessionId, request);
-                registerResult(activity, execution);
-
-                return execution;
-            }));
-    }
-
-    /** Запрашивает EXPLAIN с учётом возможностей сессии. */
-    public QueryPlan explain(SqlRequest request, ExplainMode mode) {
-        if (mode == null) {
-            throw error(ErrorCode.INVALID_INPUT, "Explain mode is required");
-        }
-
-        return runSql(request, (state, activity, capabilities) -> {
-            if (!capabilities.queryPlan() || mode == ExplainMode.ANALYZE && !capabilities.analyze()) {
-                throw error(ErrorCode.UNSUPPORTED, "Query plan mode unsupported");
+    public SqlResult execute(UUID id, String sql, SqlOptions options, BooleanSupplier cancelled,
+        @Nullable Object... parameters) {
+        var operation = operation(id);
+        return start(operation, cancelled, stop -> {
+            validate(sql, options.timeout());
+            checkBatchSize(options.initialBatchSize());
+            if (options.atomic() && !session.capabilities().atomicSql()) {
+                throw new CoreException(ErrorCode.UNSUPPORTED, "Адаптер не поддерживает атомарное выполнение SQL");
             }
+            checkStopped(stop);
 
-            return activity.run(state, request.operationId(),
-                () -> state.ports().plans().explain(sessionId, request, mode));
+            long started = System.nanoTime();
+            UUID resultId = session.newId();
+            var cursor = executor.get().query(sql, options.timeout(), options.atomic(), stop, copy(parameters));
+            var state = new SqlResultState(resultId, cursor, operation);
+            results.put(resultId, state);
+            try {
+                state.columns = List.copyOf(cursor.columns());
+                var affected = cursor.rowsAffected();
+                SqlBatch batch;
+                if (state.columns.isEmpty()) {
+                    close(state);
+                    batch = new SqlBatch(List.of(), true);
+                } else {
+                    batch = read(state, options.initialBatchSize(), stop);
+                }
+                return new SqlResult(batch.complete() ? Optional.empty() : Optional.of(resultId),
+                    state.columns, batch, affected, Duration.ofNanos(System.nanoTime() - started));
+            } catch (RuntimeException e) {
+                if (!state.closing) {
+                    closeAfterFailure(state, e);
+                }
+                throw e;
+            }
         });
     }
 
-    /** Запрашивает отмену SQL, EXPLAIN или догрузки по идентификатору запроса. */
-    public CancelResult cancel(OperationId operation) {
-        shared.sessions.requireKnown(sessionId);
-        if (operation == null) {
-            throw error(ErrorCode.INVALID_INPUT, "Operation ID is required");
-        }
-
-        SqlActivity activity = shared.operations.get(operation);
-        return activity == null ? CancelResult.NOT_ACTIVE : activity.cancel(sessionId);
+    public List<PlanNode> explain(UUID id, String sql, Duration timeout, boolean analyze,
+        BooleanSupplier cancelled, @Nullable Object... parameters) {
+        return start(operation(id), cancelled, stop -> {
+            validate(sql, timeout);
+            var capabilities = session.capabilities();
+            if (!capabilities.queryPlan() || analyze && !capabilities.analyze()) {
+                throw new CoreException(ErrorCode.UNSUPPORTED, "Адаптер не поддерживает выбранный режим EXPLAIN");
+            }
+            checkStopped(stop);
+            return List.copyOf(plans.get().explain(sql, timeout, analyze, stop, copy(parameters)));
+        });
     }
 
-    /** Дочитывает следующую порцию из результата выбранной сессии. */
-    public RowBatch fetchRows(ResultId result, int size) {
-        return shared.sessions.work(sessionId, state -> fetchRows(state, result, size));
+    public boolean cancel(UUID id) {
+        return operation(id).cancel();
     }
 
-    /** Освобождает курсор результата. */
-    public void closeResult(ResultId result) {
-        shared.sessions.work(sessionId, state -> {
-            closeResult(state, result);
+    public SqlBatch fetchRows(UUID id, int size, BooleanSupplier cancelled) {
+        return session.work(() -> fetch(readable(id, false), size, cancelled));
+    }
+
+    public void closeResult(UUID id) {
+        session.work(() -> {
+            session.checkOwner(id);
+            var state = results.get(id);
+            if (state != null) {
+                if (state.transferred && !state.closing) {
+                    throw new CoreException(ErrorCode.CONFLICT, "Результат передан на экспорт");
+                }
+                close(state);
+            }
             return null;
         });
     }
 
-    /** Передаёт источнику ещё не прочитанные строки результата. */
-    public RowSource remainingRows(ResultId result) {
-        return shared.sessions.work(sessionId, state -> transferResult(state, result));
-    }
+    public RowSource remainingRows(UUID id) {
+        return session.work(() -> {
+            var state = readable(id, false);
+            state.transferred = true;
+            return new RowSource() {
+                @Override
+                public RowScope scope() {
+                    return RowScope.REMAINING;
+                }
 
-    /** Регистрирует операцию, проверяет возможности и запускает действие. */
-    private <T> T runSql(SqlRequest request, Statement<T> action) {
-        validateSqlRequest(request);
-        shared.sessions.requireKnown(sessionId);
+                @Override
+                public List<String> columns() {
+                    return state.columns;
+                }
 
-        SqlActivity activity = shared.operations.computeIfAbsent(request.operationId(),
-            id -> new SqlActivity(sessionId));
-        activity.submit(sessionId);
+                @Override
+                public SqlBatch fetch(int size, BooleanSupplier cancelled) {
+                    return session.work(() -> SqlService.this.fetch(readable(id, true), size, cancelled));
+                }
 
-        try {
-            return shared.sessions.work(sessionId, state -> {
-                activity.checkPendingCancellation();
-                Capabilities capabilities = state.ports().info().getCapabilities(sessionId);
-                activity.checkPendingCancellation();
-                validateCapabilities(capabilities, request.options());
-
-                return action.run(state, activity, capabilities);
-            });
-        } finally {
-            activity.endSubmission();
-        }
-    }
-
-    /** Проверяет режим выполнения и транзакционную политику. */
-    private static void validateCapabilities(Capabilities capabilities, SqlOptions options) {
-        if (!capabilities.executionModes().contains(options.mode())
-            || !capabilities.transactions().contains(options.transaction())) {
-            throw error(ErrorCode.UNSUPPORTED, "Unsupported execution or transaction mode");
-        }
-    }
-
-    /** Проверяет параметры запроса до вызова адаптера. */
-    private static void validateSqlRequest(SqlRequest request) {
-        if (request == null || request.operationId() == null || request.sql() == null
-            || request.sql().isBlank() || request.options() == null) {
-            throw error(ErrorCode.INVALID_INPUT, "SQL, operation ID and options are required");
-        }
-
-        SqlOptions options = request.options();
-        if (options.mode() == null || options.transaction() == null || options.initialBatchSize() < 1
-            || options.timeout() == null || options.timeout().isNegative()) {
-            throw error(ErrorCode.INVALID_INPUT, "Invalid SQL options");
-        }
-
-        Set<Integer> positions = new HashSet<>();
-        for (SqlParameter parameter : request.parameters()) {
-            if (parameter.position() < 1 || !positions.add(parameter.position())) {
-                throw error(ErrorCode.INVALID_INPUT, "Parameter positions must be positive and unique");
-            }
-        }
-    }
-
-    /** Закрепляет открытый результат за его сессией и операцией. */
-    private void registerResult(SqlActivity activity, SqlExecution execution) {
-        execution.result().ifPresent(id -> {
-            Cursor cursor = new Cursor(sessionId, activity, execution.columns(),
-                execution.firstBatch().complete());
-            if (shared.owners.putIfAbsent(id, sessionId) != null) {
-                throw error(ErrorCode.INTERNAL, "Adapter reused result ID");
-            }
-
-            shared.cursors.put(id, cursor);
+                @Override
+                public void close() {
+                    if (!session.isClosing()) {
+                        try {
+                            session.work(() -> {
+                                if (results.containsKey(id)) {
+                                    SqlService.this.close(state);
+                                }
+                                return null;
+                            });
+                        } catch (CoreException e) {
+                            if (e.code() != ErrorCode.CLOSED || !session.isClosing()) {
+                                throw e;
+                            }
+                        }
+                    }
+                }
+            };
         });
     }
 
-    /** Проверяет состояние курсора перед чтением из интерфейса. */
-    private RowBatch fetchRows(SessionState session, ResultId id, int size) {
-        Cursor cursor = findResult(id);
-        if (cursor == null || cursor.closing) {
-            throw error(ErrorCode.NOT_FOUND, "Result is closed");
+    public void closeResources() {
+        RuntimeException failure = null;
+        for (var state : List.copyOf(results.values())) {
+            try {
+                close(state);
+            } catch (RuntimeException e) {
+                failure = combine(failure, e);
+            }
         }
-        if (cursor.transferred) {
-            throw error(ErrorCode.CONFLICT, "Result is owned by CSV source");
+        operations.clear();
+        if (failure != null) {
+            throw failure;
         }
-
-        return readBatch(session, id, cursor, size);
     }
 
-    /** Закрывает курсор или повторяет очистку после сбоя. */
-    private void closeResult(SessionState session, ResultId id) {
-        Cursor cursor = findResult(id);
-        if (cursor == null) {
-            return;
+    private SqlOperation operation(UUID id) {
+        session.checkOwner(id);
+        var operation = operations.get(id);
+        if (operation == null) {
+            throw new CoreException(ErrorCode.NOT_FOUND, "SQL-операция не найдена");
         }
-        if (cursor.transferred && !cursor.closing) {
-            throw error(ErrorCode.CONFLICT, "Result is owned by CSV source");
-        }
-
-        releaseResult(session, id, cursor);
+        return operation;
     }
 
-    /** Передаёт курсор в исключительное владение источнику строк. */
-    private RowSource transferResult(SessionState session, ResultId id) {
-        Cursor cursor = findResult(id);
-        if (cursor == null || cursor.closing || cursor.transferred) {
-            throw error(ErrorCode.CONFLICT, "Result unavailable for transfer");
+    private <T> T start(SqlOperation operation, BooleanSupplier cancelled, Function<BooleanSupplier, T> action) {
+        var active = operation.start();
+        try {
+            return session.work(() -> {
+                BooleanSupplier stop = () -> active.get() || session.isClosing() || cancelled.getAsBoolean();
+                checkStopped(stop);
+                return action.apply(stop);
+            });
+        } finally {
+            operation.finish(active);
         }
-
-        cursor.transferred = true;
-        return new TransferredRows(session, id, cursor);
     }
 
-    /** Находит открытый курсор и проверяет его сессию. */
-    private Cursor findResult(ResultId id) {
-        SessionId owner = id == null ? null : shared.owners.get(id);
-        if (owner == null) {
-            throw error(ErrorCode.NOT_FOUND, "Unknown result");
+    private SqlResultState readable(UUID id, boolean source) {
+        session.checkOwner(id);
+        var state = results.get(id);
+        if (state == null || state.closing) {
+            throw new CoreException(ErrorCode.NOT_FOUND, "Результат запроса закрыт");
         }
-        if (!owner.equals(sessionId)) {
-            throw error(ErrorCode.WRONG_SESSION, "Result belongs to another session");
+        if (state.transferred != source) {
+            throw new CoreException(ErrorCode.CONFLICT, "Результат передан на экспорт");
         }
-
-        return shared.cursors.get(id);
+        return state;
     }
 
-    /** Дочитывает курсор под отдельным идентификатором отмены. */
-    private RowBatch readBatch(SessionState session, ResultId id, Cursor cursor, int size) {
-        if (size < 1) {
-            throw error(ErrorCode.INVALID_INPUT, "Batch size must be positive");
+    private SqlBatch fetch(SqlResultState state, int size, BooleanSupplier cancelled) {
+        checkBatchSize(size);
+        var active = state.operation.startFetch();
+        try {
+            return read(state, size, () -> active.get() || session.isClosing() || cancelled.getAsBoolean());
+        } catch (RuntimeException e) {
+            if (!state.closing) {
+                closeAfterFailure(state, e);
+            }
+            throw e;
+        } finally {
+            state.operation.finish(active);
         }
-        if (cursor.complete) {
-            return new RowBatch(List.of(), true);
-        }
+    }
 
-        OperationId readOperation = new OperationId(UUID.randomUUID());
-        RowBatch batch = cursor.activity.run(session, readOperation,
-            () -> session.ports().sql().fetchRows(session.session().id(), id, readOperation, size));
-        cursor.complete = batch.complete();
+    private SqlBatch read(SqlResultState state, int size, BooleanSupplier stopped) {
+        checkStopped(stopped);
+        var batch = AdapterCalls.call(() -> state.cursor.fetch(size, stopped));
+        checkStopped(stopped);
+        if (batch.complete()) {
+            close(state);
+        }
         return batch;
     }
 
-    /** Освобождает курсор у адаптера и удаляет его из реестра. */
-    private void releaseResult(SessionState session, ResultId id, Cursor cursor) {
-        cursor.closing = true;
-        safelyRun(() -> session.ports().sql().closeResult(session.session().id(), id));
-        shared.cursors.remove(id, cursor);
+    private void close(SqlResultState state) {
+        state.closing = true;
+        run(state.cursor::close);
+        results.remove(state.id);
     }
 
-    /** Создаёт сервисы с общим учётом идентификаторов и курсоров. */
-    public static final class Factory {
-        private final SessionRegistry sessions;
-        private final Map<OperationId, SqlActivity> operations = new ConcurrentHashMap<>();
-        private final Map<ResultId, SessionId> owners = new ConcurrentHashMap<>();
-        private final Map<ResultId, Cursor> cursors = new ConcurrentHashMap<>();
-
-        public Factory(SessionRegistry sessions) {
-            this.sessions = Objects.requireNonNull(sessions);
-            this.sessions.onSessionClosed(this::releaseSession);
-        }
-
-        /** Даёт вкладкам SQL-операции выбранного подключения. */
-        public SqlService forSession(SessionId sessionId) {
-            sessions.requireKnown(sessionId);
-            return new SqlService(sessionId, this);
-        }
-
-        /** Удаляет курсоры после отключения базы. */
-        private void releaseSession(SessionId sessionId) {
-            cursors.values().removeIf(cursor -> cursor.owner.equals(sessionId));
+    private void closeAfterFailure(SqlResultState state, RuntimeException failure) {
+        try {
+            close(state);
+        } catch (RuntimeException cleanup) {
+            combine(failure, cleanup);
         }
     }
 
-    /** Действие после проверки запроса и возможностей адаптера. */
-    @FunctionalInterface
-    private interface Statement<T> {
-        T run(SessionState state, SqlActivity activity, Capabilities capabilities);
-    }
-
-    /** Хранит состояние SQL и догрузки для отмены по одному идентификатору. */
-    private static final class SqlActivity {
-        /** Состояния операции от резервирования до завершения. */
-        private enum Phase { RESERVED, PENDING, RUNNING, IDLE }
-
-        private Phase phase = Phase.RESERVED;
-        private final SessionId owner;
-        private boolean cancellationRequested;
-        private SqlExecutionPort port;
-        private OperationId adapterOperation;
-
-        private SqlActivity(SessionId owner) {
-            this.owner = owner;
-        }
-
-        /** Закрепляет идентификатор за однократным запуском. */
-        private synchronized void submit(SessionId session) {
-            checkOwner(session);
-            if (phase != Phase.RESERVED) {
-                throw error(ErrorCode.CONFLICT, "Operation ID already used");
-            }
-
-            phase = Phase.PENDING;
-        }
-
-        /** Завершает попытку, остановленную до вызова адаптера. */
-        private synchronized void endSubmission() {
-            if (phase == Phase.PENDING) {
-                phase = Phase.IDLE;
-            }
-        }
-
-        /** Останавливает ещё не запущенную отменённую операцию. */
-        private synchronized void checkPendingCancellation() {
-            if (cancellationRequested) {
-                throw error(ErrorCode.CANCELLED, "SQL operation cancelled before execution");
-            }
-        }
-
-        /** Выполняет запрос или догрузку с возможностью отмены. */
-        private <T> T run(SessionState session, OperationId operation, Supplier<T> action) {
-            session.startWork(() -> begin(session.ports().sql(), operation),
-                () -> cancel(session.session().id()));
-
-            try {
-                return action.get();
-            } finally {
-                finish();
-                session.finishWork();
-            }
-        }
-
-        /** Запоминает отмену или передаёт её активному адаптеру. */
-        private synchronized CancelResult cancel(SessionId session) {
-            checkOwner(session);
-            switch (phase) {
-                case RESERVED, PENDING -> {
-                    cancellationRequested = true;
-                    return CancelResult.REQUESTED;
-                }
-                case RUNNING -> {
-                    if (cancellationRequested) {
-                        return CancelResult.REQUESTED;
-                    }
-
-                    // Держим фазу неизменной, пока порт принимает запрос отмены.
-                    CancelResult result = safely(() -> port.cancel(owner, adapterOperation));
-                    cancellationRequested = result == CancelResult.REQUESTED;
-                    return result;
-                }
-                default -> {
-                    return CancelResult.NOT_ACTIVE;
-                }
-            }
-        }
-
-        /** Связывает текущую фазу с операцией адаптера. */
-        private synchronized void begin(SqlExecutionPort activePort, OperationId operation) {
-            checkPendingCancellation();
-            port = activePort;
-            adapterOperation = operation;
-            phase = Phase.RUNNING;
-        }
-
-        /** Снимает активную фазу после завершения вызова. */
-        private synchronized void finish() {
-            port = null;
-            adapterOperation = null;
-            cancellationRequested = false;
-            phase = Phase.IDLE;
-        }
-
-        /** Защищает операцию от вызовов из другой сессии. */
-        private void checkOwner(SessionId session) {
-            if (!owner.equals(session)) {
-                throw error(ErrorCode.WRONG_SESSION, "Operation belongs to another session");
-            }
+    private static void validate(String sql, Duration timeout) {
+        if (sql == null || sql.isBlank() || timeout == null || timeout.isZero() || timeout.isNegative()) {
+            throw new CoreException(ErrorCode.INVALID_INPUT, "Укажите SQL и положительный таймаут");
         }
     }
 
-    /** Хранит метаданные и состояние открытого курсора. */
-    private static final class Cursor {
-        final SessionId owner;
-        final SqlActivity activity;
-        final List<ResultColumn> columns;
-        boolean complete;
-        boolean transferred;
-        boolean closing;
-
-        Cursor(SessionId owner, SqlActivity activity, List<ResultColumn> columns,
-            boolean complete) {
-            this.owner = owner;
-            this.activity = activity;
-            this.columns = columns;
-            this.complete = complete;
+    private static void checkBatchSize(int size) {
+        if (size < 1) {
+            throw new CoreException(ErrorCode.INVALID_INPUT, "Размер порции должен быть положительным");
         }
     }
 
-    /** Даёт экспорту исключительный доступ к оставшимся строкам. */
-    private final class TransferredRows implements RowSource {
-        private final SessionState session;
-        private final ResultId id;
-        private final Cursor cursor;
-        private boolean closing;
-
-        TransferredRows(SessionState session, ResultId id, Cursor cursor) {
-            this.session = session;
-            this.id = id;
-            this.cursor = cursor;
+    private static void checkStopped(BooleanSupplier stopped) {
+        if (stopped.getAsBoolean()) {
+            throw new CoreException(ErrorCode.CANCELLED, "Операция отменена");
         }
+    }
 
-        /** Возвращает метаданные колонок курсора. */
-        @Override
-        public List<ResultColumn> columns() {
-            return cursor.columns;
-        }
-
-        /** Обозначает источник оставшихся строк. */
-        @Override
-        public RowScope scope() {
-            return RowScope.REMAINING;
-        }
-
-        /** Читает следующую порцию переданного курсора. */
-        @Override
-        public synchronized RowBatch fetch(int size) {
-            if (closing) {
-                throw error(ErrorCode.NOT_FOUND, "Source closed");
+    private static Object[] copy(Object[] parameters) {
+        var copy = parameters.clone();
+        for (int i = 0; i < copy.length; i++) {
+            if (copy[i] instanceof byte[] bytes) {
+                copy[i] = bytes.clone();
             }
-            return session.work(state -> SqlService.this.readBatch(state, id, cursor, size));
         }
-
-        /** Освобождает курсор с возможностью повторной очистки. */
-        @Override
-        public synchronized void close() {
-            closing = true;
-            session.cleanup(() -> {
-                if (shared.cursors.get(id) == cursor) {
-                    releaseResult(session, id, cursor);
-                }
-            });
-        }
+        return copy;
     }
 }
