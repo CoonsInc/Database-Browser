@@ -5,6 +5,12 @@ public interface AdapterProvider extends AutoCloseable {
 
     SqlExecutor sql();
 
+    SchemaChange schemaChange();
+
+    DdlExporter ddlExporter();
+
+    QueryPlanReader queryPlans();
+
     @Override
     void close();
 }
