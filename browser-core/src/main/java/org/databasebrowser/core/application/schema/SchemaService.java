@@ -1,128 +1,213 @@
 package org.databasebrowser.core.application.schema;
 
-import static org.databasebrowser.core.domain.error.Errors.error;
+import static org.databasebrowser.core.application.AdapterCalls.run;
 
+import java.nio.file.Path;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
-import org.databasebrowser.core.application.session.SessionRegistry;
-import org.databasebrowser.core.application.session.SessionRegistry.SessionState;
-import org.databasebrowser.core.domain.change.ApplyResult;
-import org.databasebrowser.core.domain.change.plan.Preparation;
-import org.databasebrowser.core.domain.change.request.ChangeRequest;
-import org.databasebrowser.core.domain.connection.SupportedType;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import org.databasebrowser.core.application.ChangeValidator;
+import org.databasebrowser.core.application.session.SessionUseCases;
+import org.databasebrowser.core.domain.ChangePlan;
+import org.databasebrowser.core.domain.DataType;
+import org.databasebrowser.core.domain.Database;
+import org.databasebrowser.core.domain.Table;
+import org.databasebrowser.core.domain.constraints.ConstraintKind;
+import org.databasebrowser.core.domain.error.CoreException;
 import org.databasebrowser.core.domain.error.ErrorCode;
-import org.databasebrowser.core.domain.export.Ddl;
-import org.databasebrowser.core.domain.export.DdlOptions;
-import org.databasebrowser.core.domain.export.Target;
-import org.databasebrowser.core.domain.export.TextOptions;
-import org.databasebrowser.core.domain.id.ChangePlanId;
-import org.databasebrowser.core.domain.id.ObjectId;
-import org.databasebrowser.core.domain.id.SessionId;
-import org.databasebrowser.core.domain.schema.Definition;
-import org.databasebrowser.core.domain.schema.Dependencies;
-import org.databasebrowser.core.domain.schema.SchemaObject;
-import org.databasebrowser.core.domain.schema.SchemaSnapshot;
+import org.databasebrowser.core.port.AdapterProvider;
 import org.databasebrowser.core.port.TextFilePort;
+import org.databasebrowser.core.port.schema.*;
 
-/** Читает и изменяет схему одного подключения, готовит её экспорт. */
 public final class SchemaService {
-    private final SessionId sessionId;
-    private final Factory shared;
+    private final SessionUseCases session;
+    private final AdapterProvider adapter;
+    private final TextFilePort textFiles;
+    private final Map<UUID, Runnable> plans = new HashMap<>();
+    private final Set<UUID> consumed = new HashSet<>();
 
-    private SchemaService(SessionId sessionId, Factory shared) {
-        this.sessionId = sessionId;
-        this.shared = shared;
+    public SchemaService(SessionUseCases session, AdapterProvider adapter, TextFilePort textFiles) {
+        this.session = session;
+        this.adapter = adapter;
+        this.textFiles = textFiles;
     }
 
-    /** Получает типы для редактора колонок выбранной сессии. */
-    public List<SupportedType> supportedTypes() {
-        return shared.sessions.work(sessionId, state -> List.copyOf(state.ports().info().getSupportedTypes(sessionId)));
+    public boolean canCreateTable() {
+        return session.capabilities().changes().contains(ChangeKind.CREATE_TABLE);
     }
 
-    /** Читает согласованный снимок схемы. */
-    public SchemaSnapshot readSchema() {
-        return shared.sessions.work(sessionId, SchemaService::snapshot);
+    public List<DataType> availableTypes() {
+        return session.work(() -> List.copyOf(adapter.schemaChange().availableTypes()));
     }
 
-    /** Возвращает определение объекта своей сессии. */
-    public Definition readObjectDefinition(ObjectId object) {
-        checkOwner(sessionId, object);
-        return shared.sessions.work(sessionId, state -> state.ports().schema().readObjectDefinition(sessionId, object));
+    public Optional<ConstraintKind> primaryKeyKind() {
+        return session.work(() -> adapter.schemaChange().availableConstraintKinds().stream()
+            .filter(ConstraintKind::primaryKey).findFirst());
     }
 
-    /** Находит связи объекта с остальной схемой. */
-    public Dependencies findDependencies(ObjectId object) {
-        checkOwner(sessionId, object);
-        return shared.sessions.work(sessionId, state -> state.ports().schema().findDependencies(sessionId, object));
+    public Database readSchema() {
+        return session.work(() -> adapter.schema().read());
     }
 
-    /** Готовит план изменения для предпросмотра. */
-    public Preparation prepareChange(ChangeRequest request) {
-        return shared.sessions.work(sessionId, state -> shared.changes.prepareChange(state, request));
+    public List<ObjectDefinition> definitions() {
+        return session.work(() -> catalog(adapter.schema().read()).definitions());
     }
 
-    /** Применяет ранее подготовленный план. */
-    public ApplyResult applyChange(ChangePlanId planId) {
-        return shared.sessions.work(sessionId, state -> shared.changes.applyChange(state, planId));
+    public ObjectDefinition readObjectDefinition(SchemaObjectRef object) {
+        checkOwner(object);
+        return session.work(() -> catalog(adapter.schema().read()).require(object));
     }
 
-    /** Готовит предпросмотр DDL. */
-    public Ddl previewDdl(DdlOptions options) {
-        return shared.sessions.work(sessionId, state -> shared.ddl.previewDdl(state, options));
+    public Dependencies findDependencies(SchemaObjectRef object) {
+        checkOwner(object);
+        return session.work(() -> catalog(adapter.schema().read()).dependencies(object));
     }
 
-    /** Готовит актуальный DDL и записывает его. */
-    public Ddl saveDdl(DdlOptions options, Target target, TextOptions textOptions) {
-        Ddl preview = previewDdl(options);
-        saveDdlPreview(preview, target, textOptions);
-        return preview;
+    public Preparation prepareCreateTable(Table table) {
+        return session.work(() -> {
+            String namespace = adapter.schema().defaultSchema();
+            var ref = new SchemaObjectRef(session.id(), namespace, ObjectKind.TABLE, table == null ? "" : table.name());
+            return prepare(new TableEdit(ChangeKind.CREATE_TABLE, ref, table));
+        });
     }
 
-    /** Сохраняет текст показанного предпросмотра. */
-    public void saveDdlPreview(Ddl preview, Target target, TextOptions options) {
-        shared.ddl.saveDdlPreview(preview, target, options);
+    public Preparation prepareChange(SchemaEdit edit) {
+        return session.work(() -> prepare(edit));
     }
 
-    /** Создаёт сервисы с общим учётом планов изменений. */
-    public static final class Factory {
-        private final SessionRegistry sessions;
-        private final SchemaChanges changes = new SchemaChanges();
-        private final DdlExport ddl;
-
-        public Factory(SessionRegistry sessions, TextFilePort textFiles) {
-            this.sessions = Objects.requireNonNull(sessions);
-            ddl = new DdlExport(Objects.requireNonNull(textFiles));
-            this.sessions.onSessionClosed(changes::releaseSession);
+    private Preparation prepare(SchemaEdit edit) {
+        var reader = adapter.schema();
+        var validator = new ChangeValidator(reader::sameIdentifier);
+        var problems = validator.validate(edit, null);
+        if (edit != null && edit.target() != null) {
+            checkOwner(edit.target());
+        }
+        if (!problems.isEmpty()) {
+            return new Preparation(Optional.empty(), new ChangePlan(List.of()), problems);
+        }
+        if (!adapter.capabilities().changes().contains(edit.kind())) {
+            throw new CoreException(ErrorCode.UNSUPPORTED, "Адаптер не поддерживает это изменение");
         }
 
-        /** Даёт дереву и редактору операции выбранного подключения. */
-        public SchemaService forSession(SessionId sessionId) {
-            sessions.requireKnown(sessionId);
-            return new SchemaService(sessionId, this);
+        Object revision = reader.revision();
+        Database snapshot = reader.read();
+        var catalog = catalog(snapshot);
+        checkTarget(edit, snapshot, catalog);
+        Table existing = catalog.table(snapshot, edit.target());
+        if (existing != null && edit.kind() != ChangeKind.CREATE_TABLE) {
+            problems = validator.validate(edit, existing);
+            if (!problems.isEmpty()) {
+                return new Preparation(Optional.empty(), new ChangePlan(List.of()), problems);
+            }
+        }
+
+        var prepared = adapter.schemaChange().prepare(edit);
+        if (!Objects.equals(revision, reader.revision())) {
+            throw new CoreException(ErrorCode.CONFLICT, "База изменилась во время подготовки плана");
+        }
+        Optional<UUID> id = Optional.empty();
+        if (prepared.apply() != null) {
+            UUID key = session.newId();
+            plans.put(key, prepared.apply());
+            id = Optional.of(key);
+        }
+        return new Preparation(id, prepared.preview(), List.of());
+    }
+
+    private void checkTarget(SchemaEdit edit, Database snapshot, SchemaCatalog catalog) {
+        var target = edit.target();
+        ObjectKind expected = switch (edit.kind()) {
+            case CREATE_INDEX, DROP_INDEX -> ObjectKind.INDEX;
+            case CREATE_VIEW, ALTER_VIEW, DROP_VIEW -> ObjectKind.VIEW;
+            default -> ObjectKind.TABLE;
+        };
+        var reader = adapter.schema();
+        if (target.kind() != expected
+            || snapshot.schemas().stream().noneMatch(schema -> reader.sameIdentifier(schema.name(), target.schema()))) {
+            throw new CoreException(ErrorCode.INVALID_INPUT, "Укажите существующую схему и подходящий вид объекта");
+        }
+
+        if (edit.kind() == ChangeKind.CREATE_TABLE || edit.kind() == ChangeKind.CREATE_VIEW
+            || edit.kind() == ChangeKind.CREATE_INDEX) {
+            if (catalog.find(target) != null) {
+                throw new CoreException(ErrorCode.CONFLICT, "Объект с таким именем уже существует");
+            }
+            if (edit instanceof IndexEdit index) {
+                catalog.require(new SchemaObjectRef(session.id(), target.schema(), ObjectKind.TABLE, index.tableName()));
+            }
+        } else if (!catalog.require(target).editable()) {
+            throw new CoreException(ErrorCode.UNSUPPORTED, "Определение объекта недоступно для редактирования");
         }
     }
 
-    /** Проверяет принадлежность объекта сессии. */
-    static void checkOwner(SessionId session, ObjectId object) {
+    public void discardPlan(UUID id) {
+        session.work(() -> {
+            session.checkOwner(id);
+            if (plans.remove(id) != null) {
+                consumed.add(id);
+            }
+            return null;
+        });
+    }
+
+    public void applyChange(UUID id) {
+        session.work(() -> {
+            session.checkOwner(id);
+            var apply = plans.remove(id);
+            if (apply == null) {
+                throw new CoreException(consumed.contains(id) ? ErrorCode.ALREADY_APPLIED : ErrorCode.NOT_FOUND,
+                    "Подготовьте новый план изменения");
+            }
+            consumed.add(id);
+            apply.run();
+            return null;
+        });
+    }
+
+    public DdlPreview previewDdl() {
+        return session.work(() -> {
+            var database = adapter.schema().read();
+            var catalog = catalog(database);
+            return DdlExport.preview(session.id(), database, catalog, adapter.ddlExporter(),
+                catalog.definitions().stream().map(ObjectDefinition::object).toList(), false);
+        });
+    }
+
+    public DdlPreview previewDdl(Collection<SchemaObjectRef> objects, boolean includeDependencies) {
+        var selection = List.copyOf(objects);
+        selection.forEach(this::checkOwner);
+        return session.work(() -> {
+            var database = adapter.schema().read();
+            return DdlExport.preview(session.id(), database, catalog(database), adapter.ddlExporter(),
+                selection, includeDependencies);
+        });
+    }
+
+    public void saveDdlPreview(Path target, DdlPreview preview) {
+        run(() -> textFiles.writeText(target, preview.sql()));
+    }
+
+    public void clearPlans() {
+        plans.clear();
+        consumed.clear();
+    }
+
+    private SchemaCatalog catalog(Database snapshot) {
+        return new SchemaCatalog(session.id(), adapter.schema(), snapshot);
+    }
+
+    private void checkOwner(SchemaObjectRef object) {
         if (object == null) {
-            throw error(ErrorCode.INVALID_INPUT, "Object is required");
+            throw new CoreException(ErrorCode.INVALID_INPUT, "Укажите объект схемы");
         }
-        if (!object.session().equals(session)) {
-            throw error(ErrorCode.WRONG_SESSION, "Object belongs to another session");
+        if (!session.id().equals(object.sessionId())) {
+            throw new CoreException(ErrorCode.WRONG_SESSION, "Объект принадлежит другому подключению");
         }
-    }
-
-    /** Проверяет сессию и диалект полученного снимка. */
-    static SchemaSnapshot snapshot(SessionState state) {
-        SchemaSnapshot snapshot = state.ports().schema().readSchema(state.session().id());
-        if (!snapshot.session().equals(state.session().id())
-            || !snapshot.dialect().equals(state.session().info().dialect())) {
-            throw error(ErrorCode.INTERNAL, "Invalid snapshot provenance");
-        }
-
-        for (SchemaObject object : snapshot.objects()) {
-            checkOwner(state.session().id(), object.id());
-        }
-        return snapshot;
     }
 }

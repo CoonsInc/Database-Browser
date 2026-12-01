@@ -1,3 +1,6 @@
 rootProject.name = 'Database-Browser'
 include 'browser-core'
 include 'browser-sqlite'
+include 'browser-io'
+include 'browser-ui'
+include 'browser-app'

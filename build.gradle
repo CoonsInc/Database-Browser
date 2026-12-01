@@ -1,1 +1,29 @@
-plugins { id 'base' }
+plugins {
+    id 'base'
+    id 'org.openjfx.javafxplugin' version '0.1.0' apply false
+}
+
+subprojects {
+    group = 'org.databasebrowser'
+    version = '1.0-SNAPSHOT'
+
+    repositories { mavenCentral() }
+
+    plugins.withId('org.openjfx.javafxplugin') {
+        javafx { version = '21.0.4' }
+    }
+
+    plugins.withId('java') {
+        java {
+            sourceCompatibility = JavaVersion.VERSION_17
+            targetCompatibility = JavaVersion.VERSION_17
+        }
+
+        tasks.withType(JavaCompile).configureEach {
+            options.release = 17
+            options.encoding = 'UTF-8'
+        }
+
+        tasks.withType(Test).configureEach { useJUnitPlatform() }
+    }
+}

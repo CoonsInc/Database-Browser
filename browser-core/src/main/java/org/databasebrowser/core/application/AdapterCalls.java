@@ -1,31 +1,36 @@
 package org.databasebrowser.core.application;
 
-import static org.databasebrowser.core.domain.error.Errors.error;
-
 import java.util.function.Supplier;
 import org.databasebrowser.core.domain.error.CoreException;
 import org.databasebrowser.core.domain.error.ErrorCode;
 
-/** Сохраняет ошибки core и заменяет неожиданную диагностику адаптера. */
 public final class AdapterCalls {
     private AdapterCalls() {}
 
-    /** Переводит неожиданные ошибки адаптера в безопасную ошибку core. */
-    public static <T> T safely(Supplier<T> call) {
+    public static <T> T call(Supplier<T> operation) {
         try {
-            return call.get();
+            return operation.get();
         } catch (CoreException e) {
             throw e;
         } catch (RuntimeException e) {
-            throw error(ErrorCode.INTERNAL, "Adapter or contract failure; diagnostics withheld");
+            throw new CoreException(ErrorCode.INTERNAL, "Внутренняя ошибка адаптера");
         }
     }
 
-    /** Выполняет вызов адаптера, который не возвращает результат. */
-    public static void safelyRun(Runnable call) {
-        safely(() -> {
-            call.run();
+    public static void run(Runnable operation) {
+        call(() -> {
+            operation.run();
             return null;
         });
+    }
+
+    public static RuntimeException combine(RuntimeException first, RuntimeException next) {
+        if (first == null) {
+            return next;
+        }
+        if (first != next) {
+            first.addSuppressed(next);
+        }
+        return first;
     }
 }
