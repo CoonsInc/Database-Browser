@@ -1,0 +1,58 @@
+﻿Vision: Database Browser
+Problem
+Developers working with relational databases face a number of inconveniences. They have to manually write DDL scripts to create and modify the database structure, which takes time and increases the likelihood of errors. Query plans are displayed in an unreadable form and vary greatly depending on the DBMS, making it difficult for a developer to quickly understand how to optimize a query. In addition, there is no convenient way to export query results or the database schema.
+Goal
+Our goal is to develop convenient software that allows interactive creation and editing of schemas, executing queries, and analyzing their execution.
+Task
+Create a lightweight cross-platform tool for developers that allows:
+* Designing a database schema interactively — creating, modifying, and deleting tables, constraints, indexes, and views through a convenient interface. The application generates correct DDL commands and executes them.
+* Exporting the schema to DDL.
+* Executing SQL queries and analyzing them.
+* Visualizing query plans in a unified format.
+Solution boundaries: the application works with the schema and queries. It does not manage data or load it. It is assumed that the database already contains data: loaded by the user independently through the application's SQL script or with the help of third-party tools. If the database is empty — query plans will be trivial, and analysis will not yield results. 
+________________
+Usage Scenarios
+Designing a database schema
+1. The user launches the application and connects to the database.
+2. The application reads the database structure and displays it as a tree of objects: tables, columns, constraints, indexes, views.
+3. The user studies the current structure by expanding tree nodes.
+4. Through the context menu, the user creates a new table: specifies the name, columns, data types, constraints. The application generates a DDL command.
+5. The user adds an index, modifies a constraint, deletes a column — all actions are performed through the UI with the generation of DDL commands, and the application protects the structure and data from errors:
+* Relationship protection (PK/FK): blocks deletion of keys without confirmation, warns about breaking Foreign Key relationships, and offers to remove the constraint or perform a cascading delete.
+* Type checking: when changing a column's type, validates the compatibility of the data already in it with the new type.
+6. When the database structure is brought to the desired form, the user exports the entire schema to a DDL script.
+7. The resulting script contains a complete description of the schema: tables, constraints, indexes, views.
+Data Import
+1. Into an existing table:
+* Invoke "Import" from the table menu and select a file (CSV/JSON/XML).
+* In the import wizard, check the encoding, delimiters, and preview of the first rows.
+* Configure mapping — bind columns from the file to columns in the database.
+* Choose what to do on errors (skip bad rows or roll back everything), and start the process. Data is loaded in batches, progress is displayed on the screen.
+2. Auto-creating a table from a file:
+* Select "Import as a new table" and drop in the file.
+* The application reads the file itself and suggests data types.
+* Adjust the types if needed, and click "Start". The application creates the table itself via DDL and immediately loads the data into it.
+Query optimization through the execution plan
+1. The user connects to the database.
+2. The user opens the SQL console and writes a complex SQL query.
+3. Clicks the "Execute" button to make sure the query works and returns data.
+4. Clicks the "Show query plan" button.
+5. The application receives the raw EXPLAIN output from the DBMS.
+6. The application normalizes it into a unified format and displays it as a tree: which operations are performed, in what order.
+7. The user sees that the query uses a full table scan instead of an index, and optimizes the query.
+8. The user re-executes the query and compares the plan before and after optimization.
+Expected Result
+A ready MVP — a desktop application that:
+* Connects to a local SQLite file.
+* Displays the database structure as a tree of objects: tables, columns, constraints, indexes, views.
+* Allows interactive schema design: creating, modifying, and deleting tables and their elements through the UI.
+* Generates and executes DDL commands based on user actions.
+* Exports the entire database schema to a DDL script.
+* Executes SQL queries and displays the result in tabular form, shows query statistics.
+* Visualizes query plans in a clear tree view.
+* Exports query results to CSV.
+* Is architecturally scalable.
+Success criteria:
+* A developer can connect to a database, study its structure, and execute a first query in a short time.
+* A developer can design a schema interactively and export it to DDL without manually writing code.
+* A developer can view a query plan and understand where the bottleneck is without reading the raw DBMS output.

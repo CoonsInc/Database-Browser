@@ -1,0 +1,216 @@
+﻿UC-1: Connect to database
+Actor(s): Developer
+Goal(s): Establish a connection to the database for further work
+Precondition: Application is running
+Main Success Scenario:
+1. Developer selects an SQLite file.
+2. Application verifies that the file is a valid database.
+3. Connection established. Application switches database to WAL mode to ensure safe concurrent access.
+Alternative Scenarios:
+* File is corrupted.
+* File is locked by another process.
+* File is not a database.
+UC-2: View database structure
+Actor(s): Developer
+Goal(s): Study tables, columns, constraints, indexes, views
+Precondition: Connection to database established
+Main Success Scenario:
+1. Application reads database schema.
+2. Application displays object tree. At root - database name. Inside - nodes: Tables, Views, Indexes.
+3. Developer expands nodes and studies structure:
+   * Tables - list of tables. When a table is expanded, the following are visible: columns, constraints, indexes belonging only to this table.
+   * Views - list of views. For each: name and SQL query.
+   * Indexes - list of all indexes in database. For each: name, table, columns, UNIQUE flag. An index can reference exactly one table.
+Alternative Scenarios:
+* Schema is empty.
+* Metadata read error.
+UC-3: Create table
+Actor(s): Developer
+Goal(s): Add a new table to database schema
+Precondition: Connection to SQLite database established
+Main Success Scenario:
+1. Developer opens menu and selects "Create table".
+2. Specifies table name.
+3. Application generates CREATE TABLE statement.
+4. Executes DDL query in database.
+5. Table appears in object tree.
+Alternative Scenarios:
+* Table with this name already exists.
+* Syntax or DDL query error.
+* User cancels creation.
+UC-4: Add column
+Actor(s): Developer
+Goal(s): Extend table structure with a new attribute
+Precondition: Table exists in schema
+Main Success Scenario:
+1. Developer selects table and clicks "Add column".
+2. Specifies column name, data type, and required parameters/constraints (NOT NULL, UNIQUE, DEFAULT).
+3. Clicks "Save".
+4. Application generates DDL query (ALTER TABLE ADD COLUMN or refactoring with temporary table) and displays preview changes window.
+5. Developer confirms action, application executes DDL query.
+6. Updated table structure is displayed in interface.
+Alternative Scenarios:
+* Column with this name already exists.
+* SQLite limitations (e.g., adding NOT NULL without specifying DEFAULT).
+* Developer cancels action in preview window.
+* DDL execution error.
+UC-5: Delete table
+Actor(s): Developer
+Goal(s): Delete table from database schema
+Precondition: Connection to DB established, table exists
+Main Success Scenario:
+1. Developer selects table and clicks "Delete table".
+2. Application scans schema for dependencies (foreign keys from other tables, Views).
+3. Application displays dialog with list of found dependencies and warning about irreversible data deletion.
+4. Developer confirms deletion.
+5. Application generates and executes DROP TABLE query.
+6. Table is removed from object tree.
+Alternative Scenarios:
+* Developer cancels action in confirmation window.
+* DDL execution error (e.g., database file is locked by another process).
+UC-6: Add constraint
+Actor(s): Developer
+Goal(s): Create composite constraint (composite PRIMARY KEY, FOREIGN KEY) at table level
+Precondition: Table and target columns exist
+Main Success Scenario:
+1. Developer selects table constraints section and clicks "Add constraint".
+2. Specifies constraint type (composite Primary Key, Foreign Key) and selects involved columns/tables.
+3. Application forms and executes DDL script with table recreation.
+4. Composite constraint appears in table structure.
+Alternative Scenarios:
+* Existing data in table violates the constraint being created.
+* Target table or column for Foreign Key is specified incorrectly.
+* Table recreation error.
+UC-7: Delete table constraint
+Actor(s): Developer
+Goal(s): Delete composite constraint (PRIMARY KEY, FOREIGN KEY) from table
+Precondition: Constraint exists on table
+Main Success Scenario:
+1. Developer selects table constraint and clicks "Delete".
+2. Developer confirms action.
+3. Application recreates table structure without selected constraint.
+4. Object tree and table properties are updated.
+Alternative Scenarios:
+* If there are external dependencies, application does not block deletion, but displays warning with list of affected objects and allows developer to confirm operation.
+* Developer cancels operation.
+* DDL execution error.
+UC-8: Create index
+Actor(s): Developer
+Goal(s): Speed up data search by one or more columns or an expression over them
+Precondition: Table and columns used in index exist
+Main Success Scenario:
+1. Developer selects table and clicks "Create index".
+2. Specifies index name, selects mode - "Column" or "Expression", specifies columns or enters expression, and sets uniqueness flag (UNIQUE).
+3. Application generates CREATE INDEX statement.
+4. Developer confirms action, application executes DDL query.
+5. Index is displayed in table structure.
+Alternative Scenarios:
+* Index with this name already exists.
+* Attempt to create UNIQUE index for column containing duplicates.
+* Developer cancels creation in preview window.
+* DDL execution error.
+* Invalid expression when creating functional index.
+UC-9: Delete index
+Actor(s): Developer
+Goal(s): Delete redundant or inefficient index
+Precondition: Index exists in schema
+Main Success Scenario:
+1. Developer selects index and clicks "Delete".
+2. Developer confirms deletion.
+3. Application generates DROP INDEX statement and shows "Preview Changes" window.
+4. Developer confirms action.
+5. Application executes DDL query, index is removed from object tree.
+Alternative Scenarios:
+* Developer cancels action.
+* DDL query execution error.
+UC-10: Export schema to DDL
+Actor(s): Developer
+Goal(s): Obtain SQL script with full schema description
+Precondition: Schema exists
+Main Success Scenario:
+1. Developer selects "Export DDL".
+2. Application generates script.
+3. Saves to file.
+Alternative Scenarios:
+* File write error.
+* Schema is empty.
+UC-11: Execute SELECT query
+Actor(s): Developer
+Goal(s): Retrieve data from database without modifying it
+Precondition: Connection to SQLite established
+Main Success Scenario:
+1. Developer opens SQL console and writes SELECT query.
+2. Clicks "Execute".
+3. Application determines query type by text and sends query to SQLite.
+4. Displays result in tabular form.
+5. Shows statistics: number of rows, execution time.
+Alternative Scenarios:
+* Syntax error. SQLite returns error message. Application shows it. No changes are made.
+* Empty result. Application shows empty table with message "No rows found".
+* Execution timeout. Application stops query and shows message.
+* Table does not exist. SQLite returns no such table. Application shows error.
+* Error handling. Application parses SQLite codes and messages, recognizes typical errors and shows a clear description; unrecognized messages are passed through as is.
+UC-12: Execute DML query (INSERT / UPDATE / DELETE)
+Actor(s): Developer
+Goal(s): Modify data in table - insert, update, or delete rows
+Precondition: Connection to SQLite established. Target table exists.
+Main Success Scenario:
+1. Developer opens SQL console and writes DML query.
+2. Clicks "Execute".
+3. Application determines query type by text and executes query in a transaction.
+4. Commits transaction.
+5. Shows result: number of inserted / updated / deleted rows.
+Alternative Scenarios:
+* UNIQUE violation. SQLite returns UNIQUE constraint failed. Transaction is rolled back. Application shows error.
+* NOT NULL violation. SQLite returns NOT NULL constraint failed. Transaction is rolled back.
+* FOREIGN KEY violation. SQLite returns FOREIGN KEY constraint failed. Transaction is rolled back.
+* Type mismatch. SQLite returns error or stores value according to type affinity. Application warns user.
+* No row matched WHERE. Application shows "0 rows affected".
+* Table does not exist. SQLite returns no such table. Application shows error.
+* Syntax error. SQLite returns error message. Application shows it.
+* Error handling. Application parses SQLite codes and messages, recognizes typical errors and shows a clear description; unrecognized messages are passed through as is.
+UC-13: Execute DDL query (CREATE / ALTER / DROP)
+Actor(s): Developer
+Goal(s): Modify database schema - create, alter, or drop an object
+Precondition: Connection to SQLite established.
+Main Success Scenario:
+1. Developer opens SQL console and writes DDL query.
+2. Clicks "Execute".
+3. Application determines query type by text and checks dependencies (incoming foreign keys).
+4. If safe - executes query in a transaction.
+5. Commits transaction.
+6. Updates object tree.
+Alternative Scenarios:
+* Object already exists. SQLite returns table already exists. Transaction is rolled back.
+* Object does not exist. SQLite returns no such table. Transaction is rolled back.
+* NOT NULL without DEFAULT. SQLite returns Cannot add a NOT NULL column with default value NULL. Transaction is rolled back.
+* Database is locked. SQLite returns database is locked. Application suggests retrying.
+* Syntax error. SQLite returns error message. Application shows it.
+* Dependency conflict. Deleting a table referenced by incoming foreign keys is impossible - application blocks operation and shows list of dependent objects. The change can only be rejected.
+* Dependency conflict - views. Deleting an object referenced by a view is impossible - application blocks operation and shows list of views.
+* Dependency conflict - triggers. Deleting an object referenced by a trigger is impossible - application blocks operation and shows list of triggers and their tables.
+* Error handling. Application parses SQLite codes and messages, recognizes typical errors and shows a clear description; unrecognized messages are passed through as is.
+UC-14: Export query result to CSV
+Actor(s): Developer
+Goal(s): Save query result to file for further analysis
+Precondition: Query executed, result obtained
+Main Success Scenario:
+1. Developer clicks "Export to CSV".
+2. Selects save location.
+3. Application writes result to CSV file.
+Alternative Scenarios:
+* File write error.
+* Result is empty.
+UC-15: Show query plan
+Actor(s): Developer
+Goal(s): Understand how DBMS executes query
+Precondition: Query written
+Main Success Scenario:
+1. Developer clicks "Show query plan".
+2. Application receives raw EXPLAIN output from DBMS.
+3. Application builds tree of plan nodes based on id and parent fields.
+4. Parses the detail text description of each node into elements: operation type, table name, index name, access condition. For auxiliary nodes (sorting, grouping, uniqueness), the purpose is determined.
+5. Displays plan as a tree. For nodes with a table, the table, index, and condition are shown; for auxiliary nodes - purpose and note about temporary structure.
+Alternative Scenarios:
+* Plan unavailable.
+* Plan parsing error.

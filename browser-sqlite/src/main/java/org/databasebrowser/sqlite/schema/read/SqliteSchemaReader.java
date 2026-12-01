@@ -13,6 +13,7 @@ import java.util.Objects;
 import java.util.TreeMap;
 import org.databasebrowser.core.domain.Column;
 import org.databasebrowser.core.domain.Constraint;
+import org.databasebrowser.core.domain.DataType;
 import org.databasebrowser.core.domain.Database;
 import org.databasebrowser.core.domain.Index;
 import org.databasebrowser.core.domain.Schema;
@@ -292,7 +293,7 @@ public final class SqliteSchemaReader implements SchemaReader {
                 boolean rowId = !indexedPrimaryKey && key == 1 && rows.getInt("pk_count") == 1
                     && SqliteSql.sameIdentifier(declaration, "INTEGER");
                 var value = columnValue(name, rows.getInt("hidden"), rows.getString("dflt_value"), source);
-                columns.add(new Column(name, () -> declaration, rows.getInt("notnull") == 0 && !rowId, value));
+                columns.add(new Column(name, new DataType(declaration), rows.getInt("notnull") == 0 && !rowId, value));
             }
         }
         if (!primary.isEmpty()) {

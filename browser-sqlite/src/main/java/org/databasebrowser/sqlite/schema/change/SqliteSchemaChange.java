@@ -36,7 +36,7 @@ import org.sqlite.SQLiteErrorCode;
 
 public final class SqliteSchemaChange implements SchemaChange {
     private static final List<DataType> TYPES = Stream.of("INTEGER", "INT", "REAL", "TEXT", "BLOB", "NUMERIC", "ANY")
-        .<DataType>map(name -> () -> name).toList();
+        .map(DataType::new).toList();
 
     private final SQLiteConnection connection;
     private final SqliteSchemaReader reader;

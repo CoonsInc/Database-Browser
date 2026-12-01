@@ -16,6 +16,7 @@ import org.databasebrowser.core.application.session.SessionUseCases;
 import org.databasebrowser.core.application.sql.SqlOptions;
 import org.databasebrowser.core.domain.Column;
 import org.databasebrowser.core.domain.Constraint;
+import org.databasebrowser.core.domain.DataType;
 import org.databasebrowser.core.domain.Index;
 import org.databasebrowser.core.domain.Table;
 import org.databasebrowser.core.domain.View;
@@ -44,12 +45,12 @@ class SchemaRegressionTest {
             var view = ref(session, ObjectKind.VIEW, "items_view");
             sql(session, "CREATE TABLE items (id INTEGER)");
             apply(schema, schema.prepareChange(new ColumnEdit(ChangeKind.ADD_COLUMN, table, null,
-                new Column("source", () -> "TEXT", true, null))));
+                new Column("source", new DataType("TEXT"), true, null))));
             apply(schema, schema.prepareChange(new ColumnEdit(ChangeKind.ALTER_COLUMN, table, "source",
-                new Column("label", () -> "TEXT", true, null))));
+                new Column("label", new DataType("TEXT"), true, null))));
             assertEquals(ErrorCode.UNSUPPORTED, assertThrows(CoreException.class,
                 () -> schema.prepareChange(new ColumnEdit(ChangeKind.ALTER_COLUMN, table, "label",
-                    new Column("label", () -> "INTEGER", true, null)))).code());
+                    new Column("label", new DataType("INTEGER"), true, null)))).code());
 
             var indexSpec = new Index("items_key", "id DESC", false, "id > 0", null);
             apply(schema, schema.prepareChange(new IndexEdit(ChangeKind.CREATE_INDEX, index, "items", indexSpec)));
@@ -75,8 +76,8 @@ class SchemaRegressionTest {
         try (var browser = browser(); var session = open(browser)) {
             var schema = session.schema();
             var primary = schema.primaryKeyKind().orElseThrow();
-            var table = new Table("bad", List.of(new Column("a", () -> "", true, null),
-                new Column("A", () -> "TEXT", true, null)), List.of(
+            var table = new Table("bad", List.of(new Column("a", new DataType(""), true, null),
+                new Column("A", new DataType("TEXT"), true, null)), List.of(
                     new Constraint(null, primary, (ColumnsDetail) () -> List.of("missing")),
                     new Constraint("duplicate", primary, (ColumnsDetail) () -> List.of("a")),
                     new Constraint("DUPLICATE", primary, (ColumnsDetail) () -> List.of("a"))),
@@ -129,7 +130,7 @@ class SchemaRegressionTest {
         var pool = Executors.newFixedThreadPool(2);
         try (var browser = browser(); var session = open(browser); var other = open(browser)) {
             var schema = session.schema();
-            var table = new Table("once_only", List.of(new Column("id", () -> "", true, null)), List.of(),
+            var table = new Table("once_only", List.of(new Column("id", new DataType(""), true, null)), List.of(),
                 List.of(), List.of(), null);
             var id = schema.prepareCreateTable(table).planId().orElseThrow();
             assertEquals(ErrorCode.WRONG_SESSION,

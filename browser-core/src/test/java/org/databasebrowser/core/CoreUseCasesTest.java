@@ -64,7 +64,7 @@ class CoreUseCasesTest {
         try (var browser = TestAdapter.browser(values -> adapter);
              var session = browser.open("test", "test", List.of())) {
             var schema = session.schema();
-            var table = new Table("t", List.of(new Column("x", () -> "", true, null)),
+            var table = new Table("t", List.of(new Column("x", new DataType(""), true, null)),
                 List.of(), List.of(), List.of(), null);
             var id = schema.prepareCreateTable(table).planId().orElseThrow();
             assertEquals(ErrorCode.OUTCOME_UNKNOWN,
