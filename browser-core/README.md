@@ -1,90 +1,83 @@
 # browser-core
 
-Java 17, Gradle `java-library`, без runtime-зависимостей. Сборка из корня:
-`./gradlew :browser-core:build`. JUnit Jupiter используется только в тестах.
+Модели схемы, подключения и SQL-выполнения. Один тип — один файл. Без сессий, ID и CSV.
 
-Цель модуля: UI работает только с готовыми use cases. Порты, SQL, JDBC и детали
-конкретной СУБД остаются внутри адаптера и наружу не светятся.
+## Пакеты
 
-## Слои
+- `domain` — корневые модели: `Column`, `Constraint`, `Database`, `DataType`, `Index`, `Schema`, `Table`, `Trigger`, `View`.
+- `domain.columns` — `ColumnValue`, `DefaultValue`, `GeneratedMode`, `GeneratedValue`.
+- `domain.connections` — `ConnectionParam`, `ConnectionParamType`, `ConnectionValue`.
+- `domain.constraints` — `ColumnsDetail`, `ConstraintDetail`, `ConstraintKind`, `ExpressionDetail`, `OtherDetail`, `ReferenceDetail`.
+- `domain.sql` — `Row`, `SqlBatch`, `SqlCursor`.
+- `domain.triggers` — `TriggerEvent`, `TriggerTiming`.
+- `port` — `AdapterFactory`, `AdapterProvider`, `Connection`, `SchemaReader`, `SqlExecutor`.
 
-- `domain` — неизменяемые DTO и контракты: `Ids`, `Connections`, `Errors`, `Schema`,
-  `Sql`, `Changes`, `QueryPlans`, `Exports`. Типы вложены в группы-пространства имён,
-  например `org.databasebrowser.core.domain.Schema.Table`.
-- `port` — SPI адаптера: `ConnectionPort`, `DatabaseInfoPort`, `SchemaReaderPort`,
-  `SchemaChangePort`, `SqlExecutionPort`, `QueryPlanPort`, `DdlExportPort`.
-  `DatabasePorts` собирает их в один комплект. UI этот комплект не видит.
-- `application` — `AdapterRegistry`, `AdapterFactory`, `SessionScope`, `Usecases`,
-  `ExportPorts` и сами use cases. Здесь живут лок, владение курсорами и история ID.
-- `ExportPorts` — не БД-порты, а общие файловые порты `CsvExportPort` и `TextFilePort`.
-  Их предоставляет bootstrap один раз и передаёт всем сессиям.
+## Схема
 
-Concrete-адаптера в core нет. Bootstrap явно передаёт список `AdapterFactory`
-в `AdapterRegistry`; `ServiceLoader` не используется.
+- `DataType` — интерфейс в core: `String name()`. Реализации типов живут в адаптерах.
+- `Column` — `name`, `type`, `nullable`, `value`. `value` может быть `null`: нет `DEFAULT` и нет `GENERATED`.
+- `ColumnValue` — sealed interface: `DefaultValue` или `GeneratedValue`. Оба хранят `expression`.
+- `GeneratedMode` — интерфейс в core: `String type()`. Реализации (`STORED`, `VIRTUAL`, `PERSISTED` и другие) живут в адаптерах.
+- `ConstraintKind` — интерфейс в core: `String type()`. Enum и `label` не завёл.
+- `ConstraintDetail` — маркер-интерфейс в core. Подтипы: `ColumnsDetail`, `ExpressionDetail`, `ReferenceDetail`, `OtherDetail`. `ConstraintDetailType` удалён: UI определяет оформление через `instanceof`.
+- `Constraint` — record: `name`, `kind`, `detail`. `name` может быть `null` для безымянных ограничений. Конкретные реализации и фабрики — в адаптерах. Фабрика гарантирует, что каждому `kind` соответствует нужный `detail`.
+- `UNIQUE` — `Constraint`, не поле `Column`. `UNIQUE(a, b)` не помещается в одну колонку. `Column.unique` не завёл. Рендерер может выдавать inline-сахар для одной колонки: `email TEXT UNIQUE`. Table-level форма `UNIQUE(email)` семантически равна.
+- `Trigger` и `Index` — свойства `Table`. `Trigger` также свойство `View`: `INSTEAD OF`-триггеры в SQLite висят на view.
+- `TriggerTiming` и `TriggerEvent` — интерфейсы в core, реализации в адаптерах. У `TriggerEvent` есть `columns()` для `UPDATE OF`.
+- Тело триггера — одна строка `body`. `WHEN` — отдельное поле `whenExpression`, может быть `null`.
+- `Index` — `name`, `terms`, `unique`, `predicate`. `terms` — готовая строка от адаптера, например `created_at DESC NULLS LAST, lower(email) COLLATE NOCASE`. Core ничего не кавычит. `predicate = null` означает отсутствие `WHERE`.
+- `Database` — `List<Schema>`. Имени базы нет: у SQLite in-memory имени нет, у файла имя — параметр подключения, у PostgreSQL — свойство соединения.
 
-## Обычный поток UI
+## Nullable-поля
 
-```java
-AdapterRegistry registry = new AdapterRegistry(
-    List.of(sqliteFactory, postgresFactory),
-    new ExportPorts(csvWriter, textWriter));
+Строки, которые могут быть `null`:
 
-List<AdapterInfo> adapters = registry.available();            // список для пикера
-ConnectionSchema form = registry.schema(chosenId);            // поля формы подключения
+- `Constraint.name` — безымянное ограничение.
+- `Trigger.whenExpression` — триггер без `WHEN`.
+- `Index.predicate` — индекс без `WHERE`.
 
-try (Usecases uc = registry.open(
-        chosenId, "Local", new ConnectionValues(properties, secrets))) {
-    AdapterId dialect = uc.scope().session().info().dialect();
+Нестроковые nullable-поля:
 
-    OperationId op = uc.sql().newOperationId();               // до запуска execute
-    uc.sql().execute(new Sql.Request(op, "SELECT 1", List.of(), sqlOptions));
-    uc.sql().cancel(op);                                      // из другой фоновой задачи
+- `Column.value` — `null`, если колонка без `DEFAULT` и `GENERATED`.
+- Элементы `Row.values()` — `null` означает SQL `NULL`.
 
-    Preparation preview = uc.change().prepareChange(changeRequest);
-    preview.plan().ifPresent(plan -> uc.change().applyChange(plan.id()));
-
-    Ddl ddl = uc.ddl().previewDdl(ddlOptions);
-    uc.ddl().saveDdlPreview(ddl, target, textOptions);         // сохраняет показанный текст
-
-    RowSource rest = uc.sql().remainingRows(resultId);
-    uc.csv().export(rest, RowScope.REMAINING, target, csvOptions, cancellation);
-}
-```
-
-`Usecases` привязан к одному `SessionScope`: одно окно = одна сессия = один комплект
-портов = один лок. Закрытие окна — `uc.close()`. Блокирующие вызовы UI запускает
-в фоновых задачах; `cancel` специально обходит лок сессии и работает во время SQL.
+Все остальные `String`-поля обязательны и непустые: имена `Column`, `Table`, `Schema`, `View`, `Trigger`, `Index`, `ConnectionParam`, `ConnectionValue`; `DataType.name()`, `ConstraintKind.type()`, `TriggerTiming.type()`, `TriggerEvent.type()`, `GeneratedMode.type()`; `View.query`, `Trigger.body`, `DefaultValue.expression`, `GeneratedValue.expression`. `ConnectionValue.value` может быть пустой строкой, но не `null`.
 
 ## Подключение
 
-`ConnectionSchema` описывает поля через `SettingField(key, label, kind, required, secret)`.
-`SettingKind` задаёт только формат значения: `STRING`, `PATH`, `NUMBER`, `BOOLEAN`.
-Сокрытие поля определяется флагом `secret`, а не отдельным kind. Значения приходят
-в `ConnectionValues`: обычные — в `properties`, чувствительные — в `secrets`.
-Ни адаптера, ни display name внутри нет; их задаёт вызов `registry.open(...)`.
+- `AdapterFactory.availableParams()` отдаёт форму подключения до создания соединения.
+- `AdapterFactory.connect(List<ConnectionValue>)` создаёт `AdapterProvider`.
+- `Connection` — внутренний порт адаптера. Он не отдаётся наружу как обычный порт.
+- `AdapterProvider` держит `Connection`, `SchemaReader` и `SqlExecutor`. `close()` вызывается только на провайдере и закрывает соединение.
+- `SchemaReader` не имеет `close()`.
 
-Адаптер обязан перепроверить значения сам. `ConnectionValuesReader` — общий мост
-от строковых `Map` к `Path`, `boolean`, `int` и secret внутри `AdapterFactory.open`.
-`ConnectionValues.toString()` не печатает значения.
+Исходная идея была `addParam(String, Object)`, `getAvaiableParams()` и `ports connect()`. Финальный API: `availableParams()` и `connect(List<ConnectionValue>)`. Опечатку `getAvaiableParams` в API не закрепили.
 
-## Что сохранять при изменениях
+`ConnectionParamType` пока содержит `STRING` и `PATH`. `ConnectionParam.secret` помечает пароль или токен: UI скрывает такое поле и не пишет его в логи.
 
-- UI не получает `DatabasePorts` и не знает про адаптерные порты.
-- `registry.open` проверяет display name, values и известность `AdapterId`.
-- `SessionScope` держит один лок на сессию; разные окна работают параллельно.
-- `SharedIds` хранит владельцев operation/result/plan ID на уровне реестра.
-  ID не переиспользуются, даже после завершения операции.
-- `ExecuteSql.newOperationId()` вызывается до `execute`/`explain`.
-- План изменения одноразовый: вторая попытка того же `ChangePlanId` даёт
-  `ALREADY_APPLIED`, включая потери связи во время первой попытки.
-- `ExecutionRecipe` и `Prepared` не уходят в UI; applying идёт только по ID плана.
-- `RowSource` сразу забирает курсор в исключительное владение; `ExportCsv`
-  закрывает его при успехе, ошибке и отмене.
-- Адаптер переводит свои ошибки в `CoreException` с безопасной диагностикой.
-  `Errors.safe` превращает посторонние `RuntimeException` в `INTERNAL` без текста
-  поставщика; `CoreException` проходит без изменений.
-- Снимок схемы обязан совпадать с сессией, диалектом и `stateToken`.
+## SQL execution
 
-Подробности контрактов адаптера: [docs/forms.md](docs/forms.md).
-Обновлённый пример вызовов: [docs/examples.md](docs/examples.md).
-Живой пример фейковых фабрик и портов: `AdapterRegistryTest`.
+- `SqlExecutor.query(String sql, Object... parameters)` возвращает `SqlCursor`, никогда не `null`.
+- Для `SELECT` адаптер возвращает курсор поверх `ResultSet`.
+- Для `DDL` / `INSERT` / `UPDATE` / `DELETE` адаптер возвращает пустой курсор. Его `fetch(size)` отдаёт `SqlBatch(List.of(), true)`.
+- `SqlCursor.columns()` — имена колонок. Для пустого курсора список пуст.
+- `SqlBatch.complete = false` — ещё есть строки. `complete = true` — результат закончен.
+- Курсор закрывается через `try-with-resources`.
+- Успех или ошибка запроса определяется исключениями.
+- `SqlResult` и отдельный `execute()` не используются.
+- `Row` и `SqlBatch` используют `List`, не массивы.
+
+## Не добавляем сейчас
+
+- `Definition` — исходный DDL как модель. Если понадобится показ raw SQL, добавим строку в нужную модель.
+- `generatedKey` — результат `last_insert_rowid()` после `INSERT`. Это не `GENERATED`-колонка.
+- `QualifiedName` — владелец задаётся структурой `Database`, `Schema`, `Table`.
+- `CoreException` — пока хватает runtime-исключений адаптера.
+
+## DDL
+
+- Универсальный DDL строится из модели: адаптер выбирает кавычки, имена типов, autoincrement, синтаксис `DEFAULT` / `GENERATED`, FK actions, partial index, trigger body и квалификацию схемы.
+- Сахар `email TEXT UNIQUE` и `UNIQUE(email)` семантически равны. Потеря `ON CONFLICT`, `COLLATE`, порядка колонок в `UNIQUE(a, b)` или `INTEGER PRIMARY KEY AUTOINCREMENT` меняет поведение.
+- `ALTER TABLE ADD COLUMN ... UNIQUE` в SQLite не работает. Для уникальной новой колонки нужна пересборка таблицы.
+
+Проверка: `./gradlew :browser-core:compileJava :browser-core:test`.
