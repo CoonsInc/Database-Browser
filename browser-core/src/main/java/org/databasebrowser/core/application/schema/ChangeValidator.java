@@ -13,7 +13,7 @@ import org.databasebrowser.core.domain.columns.GeneratedValue;
 import org.databasebrowser.core.domain.constraints.ColumnsDetail;
 import org.databasebrowser.core.domain.constraints.ExpressionDetail;
 import org.databasebrowser.core.domain.constraints.ReferenceDetail;
-import org.databasebrowser.core.domain.schema.SchemaObjectRef;
+import org.databasebrowser.core.domain.error.InvalidInputException;
 
 public final class ChangeValidator {
     private final BiPredicate<String, String> sameIdentifier;
@@ -22,94 +22,76 @@ public final class ChangeValidator {
         this.sameIdentifier = sameIdentifier;
     }
 
-    public List<FormProblem> target(SchemaObjectRef target) {
-        List<FormProblem> problems = new ArrayList<>();
-        if (target == null) {
-            add(problems, "required", "target", "Укажите объект изменения");
-        } else {
-            text(target.schema(), "target.schema", problems);
-            text(target.name(), "target.name", problems);
-        }
-        return problems;
+    public void target(String schema, String name) {
+        text(schema, "target.schema");
+        text(name, "target.name");
     }
 
-    public List<FormProblem> createTable(Table table) {
-        List<FormProblem> problems = new ArrayList<>();
-        table(table, problems);
-        return problems;
+    public void createTable(Table table) {
+        table(table);
     }
 
-    public List<FormProblem> addColumn(Column column, Table existing) {
-        List<FormProblem> problems = new ArrayList<>();
-        column(column, "column", problems);
-        checkDuplicateColumn(existing, null, column, problems);
-        return problems;
+    public void addColumn(Column column, Table existing) {
+        column(column, "column");
+        checkDuplicateColumn(existing, null, column.name());
     }
 
-    public List<FormProblem> alterColumn(String existingName, Column column, Table existing) {
-        var problems = dropColumn(existingName, existing);
-        column(column, "column", problems);
-        checkDuplicateColumn(existing, existingName, column, problems);
-        return problems;
+    public void renameColumn(String oldName, String newName, Table existing) {
+        dropColumn(oldName, existing);
+        text(newName, "column.name");
+        checkDuplicateColumn(existing, oldName, newName);
     }
 
-    public List<FormProblem> dropColumn(String name, Table existing) {
-        List<FormProblem> problems = new ArrayList<>();
-        text(name, "originalName", problems);
+    public void dropColumn(String name, Table existing) {
+        text(name, "originalName");
         if (existing != null && knownName(name) && !contains(names(existing), name)) {
-            add(problems, "unknown_column", "originalName", "Столбец не найден");
+            throw invalid("originalName", "Столбец не найден");
         }
-        return problems;
     }
 
-    public List<FormProblem> createIndex(String tableName, Index index) {
-        List<FormProblem> problems = new ArrayList<>();
-        text(tableName, "index.table", problems);
+    public void createIndex(String tableName, Index index) {
+        text(tableName, "index.table");
         if (index == null) {
-            add(problems, "required", "index", "Укажите индекс");
+            throw invalid("index", "Укажите индекс");
         } else {
-            text(index.name(), "index.name", problems);
+            text(index.name(), "index.name");
             if (!knownName(index.terms())) {
-                add(problems, "index_term", "index.terms", "Укажите столбцы или выражения");
+                throw invalid("index.terms", "Укажите столбцы или выражения");
             }
         }
-        return problems;
     }
 
-    public List<FormProblem> view(View view) {
-        List<FormProblem> problems = new ArrayList<>();
+    public void view(View view) {
         if (view == null) {
-            add(problems, "required", "view", "Укажите представление");
+            throw invalid("view", "Укажите представление");
         } else {
-            text(view.name(), "view.name", problems);
-            text(view.query(), "view.query", problems);
-            checkNames(view.columns(), "view.columns", problems);
+            text(view.name(), "view.name");
+            text(view.query(), "view.query");
+            checkNames(view.columns(), "view.columns");
         }
-        return problems;
     }
 
-    private void checkDuplicateColumn(Table existing, String originalName, Column column, List<FormProblem> problems) {
-        if (existing != null && column != null && names(existing).stream().anyMatch(name ->
-            sameIdentifier.test(name, column.name())
+    private void checkDuplicateColumn(Table existing, String originalName, String newName) {
+        if (existing != null && names(existing).stream().anyMatch(name ->
+            sameIdentifier.test(name, newName)
                 && (!knownName(originalName) || !sameIdentifier.test(name, originalName)))) {
-            add(problems, "duplicate", "column.name", "Столбец уже существует");
+            throw invalid("column.name", "Столбец уже существует");
         }
     }
 
-    private void table(Table table, List<FormProblem> problems) {
+    private void table(Table table) {
         if (table == null) {
-            add(problems, "required", "table", "Укажите таблицу");
-            return;
+            throw invalid("table", "Укажите таблицу");
         }
 
-        text(table.name(), "table.name", problems);
+        text(table.name(), "table.name");
         if (table.columns().isEmpty()) {
-            add(problems, "empty", "table.columns", "Добавьте хотя бы один столбец");
+            throw invalid("table.columns", "Добавьте хотя бы один столбец");
         }
         var names = names(table);
         for (int i = 0; i < table.columns().size(); i++) {
-            column(table.columns().get(i), "table.columns[" + i + "]", problems);
-            duplicate(names, i, "table.columns[" + i + "].name", problems);
+            column(table.columns().get(i), "table.columns[" + i + "]");
+            duplicate(names, i, "table.columns[" + i + "].name");
         }
 
         boolean primaryKey = false;
@@ -117,74 +99,73 @@ public final class ChangeValidator {
         for (int i = 0; i < table.constraints().size(); i++) {
             var constraint = table.constraints().get(i);
             String path = "table.constraints[" + i + "]";
-            constraint(constraint, names, path, problems);
+            constraint(constraint, names, path);
             if (constraint.kind().primaryKey()) {
                 if (primaryKey) {
-                    add(problems, "multiple_primary_keys", path, "Укажите один первичный ключ");
+                    throw invalid(path, "Укажите один первичный ключ");
                 }
                 primaryKey = true;
             }
             if (constraint.name() != null) {
                 if (contains(constraints, constraint.name())) {
-                    add(problems, "duplicate", path + ".name", "Имя ограничения уже используется");
+                    throw invalid(path + ".name", "Имя ограничения уже используется");
                 }
                 constraints.add(constraint.name());
             }
         }
     }
 
-    private void constraint(Constraint constraint, List<String> available, String path, List<FormProblem> problems) {
+    private void constraint(Constraint constraint, List<String> available, String path) {
         if (constraint == null) {
-            add(problems, "required", path, "Укажите ограничение");
-            return;
+            throw invalid(path, "Укажите ограничение");
         }
 
         if (constraint.name() != null) {
-            text(constraint.name(), path + ".name", problems);
+            text(constraint.name(), path + ".name");
         }
         var detail = constraint.detail();
         if (detail instanceof ColumnsDetail key) {
-            columns(key.columns(), available, path, problems);
+            columns(key.columns(), available, path);
         } else if (detail instanceof ExpressionDetail expression) {
-            text(expression.expression(), path + ".expression", problems);
+            text(expression.expression(), path + ".expression");
         } else if (detail instanceof ReferenceDetail reference) {
-            text(reference.reference(), path + ".referencedTable", problems);
-            columns(reference.columns(), available, path, problems);
-            checkNames(reference.referencedColumns(), path + ".referencedColumns", problems);
+            text(reference.reference(), path + ".referencedTable");
+            columns(reference.columns(), available, path);
+            checkNames(reference.referencedColumns(), path + ".referencedColumns");
             if (!reference.referencedColumns().isEmpty()
                 && reference.columns().size() != reference.referencedColumns().size()) {
-                add(problems, "foreign_key_arity", path + ".referencedColumns",
+                throw invalid(path + ".referencedColumns",
                     "У внешнего ключа и ссылки должно быть одинаковое число столбцов");
             }
         }
     }
 
-    private void columns(List<String> columns, List<String> available, String path, List<FormProblem> problems) {
+    private void columns(List<String> columns, List<String> available, String path) {
         String field = path + ".columns";
         if (columns.isEmpty()) {
-            add(problems, "empty", field, "Укажите столбцы ограничения");
+            throw invalid(field, "Укажите столбцы ограничения");
         }
-        checkNames(columns, field, problems);
+        checkNames(columns, field);
         for (int i = 0; i < columns.size(); i++) {
             String name = columns.get(i);
             if (available != null && knownName(name) && !contains(available, name)) {
-                add(problems, "unknown_column", field + "[" + i + "]", "Столбец не найден");
+                throw invalid(field + "[" + i + "]", "Столбец не найден");
             }
         }
     }
 
-    private void checkNames(List<String> names, String path, List<FormProblem> problems) {
+    private void checkNames(List<String> names, String path) {
         for (int i = 0; i < names.size(); i++) {
             String field = path + "[" + i + "]";
-            text(names.get(i), field, problems);
-            duplicate(names, i, field, problems);
+            text(names.get(i), field);
+            duplicate(names, i, field);
         }
     }
 
-    private void duplicate(List<String> names, int index, String path, List<FormProblem> problems) {
+    private void duplicate(List<String> names, int index, String path) {
         String name = names.get(index);
         if (knownName(name) && contains(names.subList(0, index), name)) {
-            add(problems, "duplicate", path, "Имя уже используется");
+            throw invalid(path, "Имя уже используется");
         }
     }
 
@@ -196,19 +177,18 @@ public final class ChangeValidator {
         return table.columns().stream().map(Column::name).toList();
     }
 
-    private static void column(Column column, String path, List<FormProblem> problems) {
+    private static void column(Column column, String path) {
         if (column == null) {
-            add(problems, "required", path, "Укажите столбец");
-            return;
+            throw invalid(path, "Укажите столбец");
         }
-        text(column.name(), path + ".name", problems);
+        text(column.name(), path + ".name");
         if (column.type().name() == null || !column.type().name().isEmpty()) {
-            text(column.type().name(), path + ".type.name", problems);
+            text(column.type().name(), path + ".type.name");
         }
         if (column.value() instanceof DefaultValue value) {
-            text(value.expression(), path + ".defaultExpression", problems);
+            text(value.expression(), path + ".defaultExpression");
         } else if (column.value() instanceof GeneratedValue value) {
-            text(value.expression(), path + ".generatedExpression", problems);
+            text(value.expression(), path + ".generatedExpression");
         }
     }
 
@@ -216,13 +196,13 @@ public final class ChangeValidator {
         return value != null && !value.isBlank() && value.indexOf(0) == -1;
     }
 
-    private static void text(String value, String path, List<FormProblem> problems) {
+    private static void text(String value, String path) {
         if (!knownName(value)) {
-            add(problems, "required", path, "Заполните поле");
+            throw invalid(path, "Заполните поле");
         }
     }
 
-    private static void add(List<FormProblem> problems, String code, String path, String message) {
-        problems.add(new FormProblem(code, path, message));
+    private static InvalidInputException invalid(String path, String message) {
+        return new InvalidInputException(path + " · " + message);
     }
 }

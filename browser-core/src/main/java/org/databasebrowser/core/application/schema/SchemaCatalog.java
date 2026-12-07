@@ -6,17 +6,17 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import org.databasebrowser.core.domain.Database;
-import org.databasebrowser.core.domain.Table;
 import org.databasebrowser.core.domain.Trigger;
 import org.databasebrowser.core.domain.constraints.ReferenceDetail;
 import org.databasebrowser.core.domain.error.ResourceNotFoundException;
 import org.databasebrowser.core.domain.schema.ObjectKind;
 import org.databasebrowser.core.domain.schema.SchemaObjectRef;
 import org.databasebrowser.core.port.SchemaReader;
+import org.jspecify.annotations.Nullable;
 
 public final class SchemaCatalog {
     private final SchemaReader reader;
-    private final Map<SchemaObjectRef, ObjectDefinition> definitions = new LinkedHashMap<>();
+    private final Map<SchemaObjectRef, @Nullable String> definitions = new LinkedHashMap<>();
     private final Map<SchemaObjectRef, List<SchemaObjectRef>> knownDependencies = new LinkedHashMap<>();
 
     public SchemaCatalog(SchemaReader reader, Database database) {
@@ -45,18 +45,14 @@ public final class SchemaCatalog {
                         var target = find(ref(schema.name(), ObjectKind.TABLE, foreignKey.reference()));
                         // Сохраняем ссылку и для таблицы, которой пока нет в схеме.
                         dependsOn(owner, target == null
-                            ? ref(schema.name(), ObjectKind.TABLE, foreignKey.reference()) : target.object());
+                            ? ref(schema.name(), ObjectKind.TABLE, foreignKey.reference()) : target);
                     }
                 }
             }
         }
     }
 
-    public List<ObjectDefinition> definitions() {
-        return List.copyOf(definitions.values());
-    }
-
-    public ObjectDefinition require(SchemaObjectRef object) {
+    private SchemaObjectRef require(SchemaObjectRef object) {
         var definition = find(object);
         if (definition == null) {
             throw new ResourceNotFoundException("Объект схемы не найден");
@@ -64,43 +60,30 @@ public final class SchemaCatalog {
         return definition;
     }
 
-    public ObjectDefinition find(SchemaObjectRef object) {
-        if (object == null || object.schema() == null || object.name() == null) {
-            return null;
-        }
-        return definitions.values().stream().filter(entry -> sameObject(entry.object(), object))
+    private @Nullable SchemaObjectRef find(SchemaObjectRef object) {
+        return definitions.keySet().stream().filter(entry -> sameObject(entry, object))
             .findFirst().orElse(null);
     }
 
-    List<SchemaObjectRef> requires(SchemaObjectRef object) {
+    private List<SchemaObjectRef> requires(SchemaObjectRef object) {
         var direct = new LinkedHashSet<>(knownDependencies.getOrDefault(object, List.of()));
-        var definition = definitions.get(object);
-        if (hasSqlReferences(object) && definition.sql() != null) {
-            direct.addAll(reader.references(object, definition.sql(), List.copyOf(definitions.keySet())));
+        String sql = definitions.get(object);
+        if (hasSqlReferences(object) && sql != null) {
+            direct.addAll(reader.references(object, sql, List.copyOf(definitions.keySet())));
         }
         direct.remove(object);
         return List.copyOf(direct);
     }
 
     public Dependencies dependencies(SchemaObjectRef object) {
-        var canonical = require(object).object();
+        var canonical = require(object);
         var usedBy = definitions.keySet().stream()
             .filter(other -> requires(other).contains(canonical)).toList();
-        return new Dependencies(requires(canonical), usedBy,
-            definitions.keySet().stream().noneMatch(SchemaCatalog::hasSqlReferences));
+        return new Dependencies(requires(canonical), usedBy);
     }
 
-    static boolean hasSqlReferences(SchemaObjectRef object) {
+    private static boolean hasSqlReferences(SchemaObjectRef object) {
         return object.kind() == ObjectKind.VIEW || object.kind() == ObjectKind.TRIGGER;
-    }
-
-    public Table table(Database database, SchemaObjectRef object) {
-        if (object == null || object.kind() != ObjectKind.TABLE || object.schema() == null || object.name() == null) {
-            return null;
-        }
-        return database.schemas().stream().filter(schema -> reader.sameIdentifier(schema.name(), object.schema()))
-            .flatMap(schema -> schema.tables().stream()).filter(table -> reader.sameIdentifier(table.name(), object.name()))
-            .findFirst().orElse(null);
     }
 
     private boolean sameObject(SchemaObjectRef candidate, SchemaObjectRef object) {
@@ -114,7 +97,7 @@ public final class SchemaCatalog {
 
     private SchemaObjectRef define(String schema, ObjectKind kind, String name, String sql) {
         var object = ref(schema, kind, name);
-        definitions.put(object, new ObjectDefinition(object, sql, reader.editable(object, sql)));
+        definitions.put(object, sql);
         return object;
     }
 

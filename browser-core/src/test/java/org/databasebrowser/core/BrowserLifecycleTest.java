@@ -3,41 +3,41 @@ package org.databasebrowser.core;
 import static org.databasebrowser.core.TestAdapter.RUN;
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import org.databasebrowser.core.domain.error.ConflictException;
 import org.databasebrowser.core.domain.error.ConnectionException;
 import org.databasebrowser.core.domain.error.CoreException;
 import org.databasebrowser.core.domain.error.OperationCancelledException;
-import org.databasebrowser.core.domain.error.ResourceNotFoundException;
 import org.databasebrowser.core.domain.error.SessionClosedException;
 import org.databasebrowser.core.domain.error.SqlExecutionException;
 import org.databasebrowser.core.domain.sql.Row;
 import org.databasebrowser.core.domain.sql.SqlBatch;
 import org.databasebrowser.core.domain.sql.SqlCursor;
-import org.databasebrowser.core.domain.sql.SqlOptions;
 import org.junit.jupiter.api.Test;
 
 class BrowserLifecycleTest {
     @Test
-    void reservesCancellationBeforeCallingExecute() {
+    void honorsCancellationBeforeCallingExecute() {
         var adapter = new TestAdapter();
-        adapter.executor = (sql, timeout, atomic, stop, parameters) -> fail("Cancelled SQL reached adapter");
+        adapter.executor = (sql, timeout, parameters) -> fail("Cancelled SQL reached adapter");
         try (var browser = TestAdapter.browser(values -> adapter);
              var session = browser.open("test", "one", List.of())) {
             var service = session.sql();
-            var operation = service.newOperationId();
-
-            assertTrue(service.cancel(operation));
-            assertThrows(OperationCancelledException.class,
-                () -> service.execute(operation, "SELECT 1", SqlOptions.defaults(1), RUN));
-            assertThrows(ConflictException.class,
-                () -> service.execute(operation, "SELECT 1", SqlOptions.defaults(1), RUN));
+            Thread.currentThread().interrupt();
+            try {
+                assertThrows(OperationCancelledException.class,
+                    () -> service.execute("SELECT 1", Duration.ofSeconds(30)));
+            } finally {
+                Thread.interrupted();
+            }
         }
     }
 
@@ -46,7 +46,7 @@ class BrowserLifecycleTest {
         var adapter = new TestAdapter();
         var entered = new CountDownLatch(1);
         var closes = new AtomicInteger();
-        adapter.executor = (sql, timeout, atomic, stop, parameters) -> new SqlCursor() {
+        adapter.executor = (sql, timeout, parameters) -> new SqlCursor() {
             private boolean first = true;
 
             @Override
@@ -77,16 +77,17 @@ class BrowserLifecycleTest {
         try (var browser = TestAdapter.browser(values -> adapter);
              var session = browser.open("test", "one", List.of())) {
             var service = session.sql();
-            var operation = service.newOperationId();
-            var result = service.execute(operation, "SELECT 1", SqlOptions.defaults(1), RUN).resultId().orElseThrow();
-            var fetch = worker.submit(() -> service.fetchRows(result, 1, RUN));
-            await(entered);
-            assertTrue(service.cancel(operation));
-            var failure = assertThrows(ExecutionException.class, () -> fetch.get(5, TimeUnit.SECONDS)).getCause();
-            assertInstanceOf(OperationCancelledException.class, failure);
-            assertEquals(1, failure.getSuppressed().length);
-            service.closeResult(result);
-            service.closeResult(result);
+            var cancelled = new AtomicBoolean();
+            try (var cursor = service.execute("SELECT 1", Duration.ofSeconds(30))) {
+                assertFalse(cursor.fetch(1, RUN).complete());
+                var fetch = worker.submit(() -> cursor.fetch(1, cancelled::get));
+                await(entered);
+                cancelled.set(true);
+                var failure = assertThrows(ExecutionException.class, () -> fetch.get(5, TimeUnit.SECONDS)).getCause();
+                assertInstanceOf(OperationCancelledException.class, failure);
+                assertEquals(1, failure.getSuppressed().length);
+                cursor.close();
+            }
             assertEquals(2, closes.get());
         } finally {
             worker.shutdownNow();
@@ -104,7 +105,6 @@ class BrowserLifecycleTest {
             return adapter;
         })) {
             var first = connections.open("test", "one", List.of());
-            var operation = first.sql().newOperationId();
             assertThrows(ConflictException.class,
                 () -> connections.open("test", "two", List.of()));
             assertEquals(1, opens.get());
@@ -113,9 +113,8 @@ class BrowserLifecycleTest {
             try (var second = connections.open("test", "two", List.of())) {
                 assertEquals(1, closes.get());
                 assertThrows(SessionClosedException.class,
-                    () -> first.sql().cancel(operation));
-                assertThrows(ResourceNotFoundException.class,
-                    () -> second.sql().cancel(operation));
+                    () -> first.sql().execute("SELECT 1", Duration.ofSeconds(30)));
+                assertEquals("two", second.displayName());
             }
             assertEquals(2, closes.get());
         }
@@ -126,9 +125,9 @@ class BrowserLifecycleTest {
         var adapter = new TestAdapter();
         var running = new CountDownLatch(1);
         var closes = new AtomicInteger();
-        adapter.executor = (sql, timeout, atomic, stop, parameters) -> {
+        adapter.executor = (sql, timeout, parameters) -> {
             running.countDown();
-            awaitCancellation(stop);
+            awaitCancellation(Thread.currentThread()::isInterrupted);
             throw new OperationCancelledException("cancelled");
         };
         adapter.disconnect = () -> {
@@ -140,8 +139,7 @@ class BrowserLifecycleTest {
         var worker = Executors.newSingleThreadExecutor();
         try (var connections = TestAdapter.browser(values -> adapter)) {
             var sql = connections.open("test", "one", List.of()).sql();
-            var op = sql.newOperationId();
-            var query = worker.submit(() -> sql.execute(op, "SELECT 1", SqlOptions.defaults(1), RUN));
+            var query = worker.submit(() -> sql.execute("SELECT 1", Duration.ofSeconds(30)));
             await(running);
 
             assertThrows(ConnectionException.class, connections::close);

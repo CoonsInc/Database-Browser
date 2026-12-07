@@ -11,26 +11,28 @@ try (var browser = new ConnectionService(adapters, new LocalTextFiles());
     var type = schema.availableTypes().get(0);
     var table = new Table("items", List.of(new Column("id", type, false, null)),
         List.of(), List.of(), List.of(), null);
-    var preparation = schema.prepareCreateTable(table);
-    // Показать preparation.preview() и продолжить после подтверждения.
-    preparation.planId().ifPresent(schema::applyChange);
+    var draft = schema.prepareCreateTable(table);
+    // Показать draft.ddl() и продолжить после подтверждения.
+    if (!draft.blocked()) {
+        schema.applyChange(draft);
+    }
 
-    var sql = db.sql();
-    var operation = sql.newOperationId();
-    var result = sql.execute(operation, "SELECT id FROM items", SqlOptions.defaults(100), () -> false);
     var csv = new CsvService(new CsvFiles());
-    csv.exportSelectedBatch(Path.of("result.csv"), result.columns(), result.firstBatch(), () -> false);
-    result.resultId().ifPresent(sql::closeResult);
+    try (var cursor = db.sql().execute("SELECT id FROM items", Duration.ofSeconds(30))) {
+        csv.exportSelectedBatch(Path.of("result.csv"), cursor.columns(), cursor.fetch(100), () -> false);
+    }
 
-    var preview = schema.previewDdl();
-    schema.saveDdlPreview(Path.of("schema.sql"), preview);
+    var ddl = schema.exportDdl();
+    if (!ddl.isBlank()) {
+        schema.saveDdl(Path.of("schema.sql"), ddl);
+    }
 }
 ```
 
-Следующую порцию можно получить через `fetchRows(resultId, size, cancelled)`.
-Вызов `cancel(operation)` из другого потока останавливает выполнение или текущую догрузку.
-Для `explain` резервируется отдельный идентификатор операции.
+Следующую порцию можно получить через `cursor.fetch(size)`.
+Для отмены SQL, чтения порции или EXPLAIN прерывается поток, в котором
+выполняется операция. Файловый экспорт принимает отдельный сигнал отмены.
 
-Чтобы выгрузить непрочитанные строки, передайте
-`sql.remainingRows(resultId)` в `csv.export(path, cursor, CsvOptions.defaults(), cancelled)`.
-В этом вызове `CsvService` берёт на себя закрытие курсора.
+Чтобы выгрузить непрочитанные строки, передайте открытый курсор в
+`csv.export(path, cursor, CsvOptions.defaults(), cancelled)`. В этом вызове
+`CsvService` берёт на себя закрытие курсора.

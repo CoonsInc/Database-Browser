@@ -7,46 +7,45 @@ import org.databasebrowser.core.domain.Table;
 import org.databasebrowser.core.domain.View;
 import org.databasebrowser.core.domain.error.CoreException;
 import org.databasebrowser.core.domain.error.UnsupportedFeatureException;
-import org.databasebrowser.core.domain.schema.SchemaObjectRef;
 
 public interface SchemaChange {
-    default SchemaChangeDraft prepareCreateTable(SchemaObjectRef target, Table table) {
+    default SchemaChangeDraft prepareCreateTable(String schema, Table table) {
         throw unsupported();
     }
 
-    default SchemaChangeDraft prepareDropTable(SchemaObjectRef target) {
+    default SchemaChangeDraft prepareDropTable(String schema, String table) {
         throw unsupported();
     }
 
-    default SchemaChangeDraft prepareAddColumn(SchemaObjectRef target, Column column) {
+    default SchemaChangeDraft prepareAddColumn(String schema, String table, Column column) {
         throw unsupported();
     }
 
-    default SchemaChangeDraft prepareAlterColumn(SchemaObjectRef target, String existingName, Column column) {
+    default SchemaChangeDraft prepareRenameColumn(String schema, String table, String oldName, String newName) {
         throw unsupported();
     }
 
-    default SchemaChangeDraft prepareDropColumn(SchemaObjectRef target, String name) {
+    default SchemaChangeDraft prepareDropColumn(String schema, String table, String name) {
         throw unsupported();
     }
 
-    default SchemaChangeDraft prepareCreateIndex(SchemaObjectRef target, String tableName, Index index) {
+    default SchemaChangeDraft prepareCreateIndex(String schema, String table, Index index) {
         throw unsupported();
     }
 
-    default SchemaChangeDraft prepareDropIndex(SchemaObjectRef target) {
+    default SchemaChangeDraft prepareDropIndex(String schema, String index) {
         throw unsupported();
     }
 
-    default SchemaChangeDraft prepareCreateView(SchemaObjectRef target, View view) {
+    default SchemaChangeDraft prepareCreateView(String schema, View view) {
         throw unsupported();
     }
 
-    default SchemaChangeDraft prepareReplaceView(SchemaObjectRef target, View view) {
+    default SchemaChangeDraft prepareReplaceView(String schema, View view) {
         throw unsupported();
     }
 
-    default SchemaChangeDraft prepareDropView(SchemaObjectRef target) {
+    default SchemaChangeDraft prepareDropView(String schema, String view) {
         throw unsupported();
     }
 
@@ -55,5 +54,5 @@ public interface SchemaChange {
     }
 
     /** Применяет план после проверки ревизии {@link SchemaReader#revision()} под защитой движка. */
-    void apply(SchemaChangeDraft plan, Object expectedRevision);
+    void apply(SchemaChangeDraft draft);
 }

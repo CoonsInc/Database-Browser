@@ -64,7 +64,7 @@ class TestAdapter implements AdapterProvider {
 
     @Override
     public QueryPlanReader queryPlans() {
-        return (sql, timeout, analyze, stop, parameters) -> List.of();
+        return (sql, timeout, analyze, parameters) -> List.of();
     }
 
     @Override

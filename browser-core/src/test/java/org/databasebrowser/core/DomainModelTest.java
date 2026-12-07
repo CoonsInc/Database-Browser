@@ -31,8 +31,8 @@ class DomainModelTest {
 
     @Test
     void warningsLeavePlanApplicableButErrorsBlockIt() {
-        assertFalse(new SchemaChangeDraft("CREATE TABLE t (x)", List.of("warning"), List.of())
+        assertFalse(new SchemaChangeDraft("CREATE TABLE t (x)", List.of("warning"), List.of(), 0)
             .blocked());
-        assertTrue(new SchemaChangeDraft("", List.of(), List.of("error")).blocked());
+        assertTrue(new SchemaChangeDraft("", List.of(), List.of("error"), 0).blocked());
     }
 }

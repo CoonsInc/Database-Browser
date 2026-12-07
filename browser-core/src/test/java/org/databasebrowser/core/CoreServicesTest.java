@@ -3,6 +3,7 @@ package org.databasebrowser.core;
 import static org.databasebrowser.core.TestAdapter.RUN;
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.time.Duration;
 import java.util.List;
 import org.databasebrowser.core.domain.Column;
 import org.databasebrowser.core.domain.Database;
@@ -12,18 +13,15 @@ import org.databasebrowser.core.domain.Table;
 import org.databasebrowser.core.domain.error.AdapterFailureException;
 import org.databasebrowser.core.domain.error.BusyTimeoutException;
 import org.databasebrowser.core.domain.error.ChangeOutcomeUnknownException;
-import org.databasebrowser.core.domain.error.ConflictException;
-import org.databasebrowser.core.domain.schema.SchemaObjectRef;
-import org.databasebrowser.core.domain.sql.SqlOptions;
 import org.databasebrowser.core.port.SchemaChange;
 import org.databasebrowser.core.port.SchemaReader;
 import org.junit.jupiter.api.Test;
 
 class CoreServicesTest {
     @Test
-    void appliesTheShownPlanAndRevisionOnlyOnceEvenAfterUnknownOutcome() {
-        var preview = new SchemaChangeDraft("CREATE TABLE t(x)", List.of(), List.of());
+    void appliesTheShownDraftAndPropagatesAnUnknownOutcome() {
         var revision = new Object();
+        var preview = new SchemaChangeDraft("CREATE TABLE t(x)", List.of(), List.of(), revision);
         var adapter = new TestAdapter() {
             @Override
             public SchemaReader schema() {
@@ -44,14 +42,14 @@ class CoreServicesTest {
             public SchemaChange schemaChange() {
                 return new SchemaChange() {
                     @Override
-                    public SchemaChangeDraft prepareCreateTable(SchemaObjectRef target, Table table) {
+                    public SchemaChangeDraft prepareCreateTable(String schema, Table table) {
                         return preview;
                     }
 
                     @Override
-                    public void apply(SchemaChangeDraft plan, Object expectedRevision) {
-                        assertSame(preview, plan);
-                        assertSame(revision, expectedRevision);
+                    public void apply(SchemaChangeDraft draft) {
+                        assertSame(preview, draft);
+                        assertSame(revision, draft.revision());
                         throw new ChangeOutcomeUnknownException("commit status unknown");
                     }
                 };
@@ -63,11 +61,9 @@ class CoreServicesTest {
             var schema = session.schema();
             var table = new Table("t", List.of(new Column("x", () -> "", true, null)),
                 List.of(), List.of(), List.of(), null);
-            var preparation = schema.prepareCreateTable(table);
-            assertSame(preview, preparation.preview());
-            var id = preparation.planId().orElseThrow();
-            assertThrows(ChangeOutcomeUnknownException.class, () -> schema.applyChange(id));
-            assertThrows(ConflictException.class, () -> schema.applyChange(id));
+            var draft = schema.prepareCreateTable(table);
+            assertSame(preview, draft);
+            assertThrows(ChangeOutcomeUnknownException.class, () -> schema.applyChange(draft));
         }
     }
 
@@ -78,13 +74,13 @@ class CoreServicesTest {
              var session = browser.open("test", "one", List.of())) {
             var service = session.sql();
             var diagnostic = new BusyTimeoutException("busy", 5, "safe");
-            adapter.executor = (sql, timeout, atomic, stop, parameters) -> { throw diagnostic; };
+            adapter.executor = (sql, timeout, parameters) -> { throw diagnostic; };
             assertSame(diagnostic, assertThrows(BusyTimeoutException.class,
-                () -> service.execute(service.newOperationId(), "SELECT 1", SqlOptions.defaults(1), RUN)));
+                () -> service.execute("SELECT 1", Duration.ofSeconds(30))));
 
-            adapter.executor = (sql, timeout, atomic, stop, parameters) -> { throw new IllegalStateException("private"); };
+            adapter.executor = (sql, timeout, parameters) -> { throw new IllegalStateException("private"); };
             var failure = assertThrows(AdapterFailureException.class,
-                () -> service.execute(service.newOperationId(), "SELECT 1", SqlOptions.defaults(1), RUN));
+                () -> service.execute("SELECT 1", Duration.ofSeconds(30)));
             assertFalse(failure.getMessage().contains("private"));
         }
     }
