@@ -22,11 +22,11 @@ import org.databasebrowser.core.application.schema.FormProblem;
 import org.databasebrowser.core.application.schema.ObjectDefinition;
 import org.databasebrowser.core.application.schema.Preparation;
 import org.databasebrowser.core.application.schema.SchemaCatalog;
-import org.databasebrowser.core.domain.ChangePlan;
 import org.databasebrowser.core.domain.Column;
 import org.databasebrowser.core.domain.DataType;
 import org.databasebrowser.core.domain.Database;
 import org.databasebrowser.core.domain.Index;
+import org.databasebrowser.core.domain.SchemaChangeDraft;
 import org.databasebrowser.core.domain.Table;
 import org.databasebrowser.core.domain.View;
 import org.databasebrowser.core.domain.columns.GeneratedMode;
@@ -227,7 +227,7 @@ public final class SchemaService {
     }
 
     private Preparation prepare(ObjectKind expected, SchemaObjectRef target, boolean creating, String indexOwner,
-        BiFunction<ChangeValidator, Table, List<FormProblem>> validate, Function<SchemaChange, ChangePlan> preparePlan) {
+        BiFunction<ChangeValidator, Table, List<FormProblem>> validate, Function<SchemaChange, SchemaChangeDraft> preparePlan) {
         var reader = adapter.schema();
         var validator = new ChangeValidator(reader::sameIdentifier);
         List<FormProblem> problems = new ArrayList<>(validator.target(target));
@@ -235,7 +235,7 @@ public final class SchemaService {
             problems.addAll(validate.apply(validator, null));
         }
         if (!problems.isEmpty()) {
-            return new Preparation(Optional.empty(), new ChangePlan("", List.of(), List.of()), problems);
+            return new Preparation(Optional.empty(), new SchemaChangeDraft("", List.of(), List.of()), problems);
         }
         if (adapter.readOnly()) {
             throw new UnsupportedFeatureException("Адаптер не поддерживает это изменение");
@@ -249,7 +249,7 @@ public final class SchemaService {
         if (existing != null && !creating) {
             problems = validate.apply(validator, existing);
             if (!problems.isEmpty()) {
-                return new Preparation(Optional.empty(), new ChangePlan("", List.of(), List.of()), problems);
+                return new Preparation(Optional.empty(), new SchemaChangeDraft("", List.of(), List.of()), problems);
             }
         }
 

@@ -9,7 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import org.databasebrowser.core.domain.ChangePlan;
+import org.databasebrowser.core.domain.SchemaChangeDraft;
 import org.databasebrowser.core.domain.sql.Row;
 import org.junit.jupiter.api.Test;
 
@@ -31,8 +31,8 @@ class DomainModelTest {
 
     @Test
     void warningsLeavePlanApplicableButErrorsBlockIt() {
-        assertFalse(new ChangePlan("CREATE TABLE t (x)", List.of("warning"), List.of())
+        assertFalse(new SchemaChangeDraft("CREATE TABLE t (x)", List.of("warning"), List.of())
             .blocked());
-        assertTrue(new ChangePlan("", List.of(), List.of("error")).blocked());
+        assertTrue(new SchemaChangeDraft("", List.of(), List.of("error")).blocked());
     }
 }

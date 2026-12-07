@@ -10,7 +10,7 @@
 | `AdapterProvider` | Порты открытого подключения, режим только для чтения, проверка и закрытие |
 | `SchemaReader` | Дерево схемы, ревизия, правила сравнения имён и ссылки в исходных определениях |
 | `Vocabluary` | Списки типов данных, видов ограничений, режимов вычисляемых колонок, событий и моментов срабатывания триггеров |
-| `SchemaChange` | Методы `prepareCreateTable`, `prepareDropColumn` и другие возвращают `ChangePlan`. `apply(plan, expectedRevision)` применяет его |
+| `SchemaChange` | Методы `prepareCreateTable`, `prepareDropColumn` и другие возвращают `SchemaChangeDraft`. `apply(plan, expectedRevision)` применяет его |
 | `SqlExecutor` | Параметризованный SQL с таймаутом и сигналом отмены, результатом служит `SqlCursor` |
 | `QueryPlanReader` | Параметризованный EXPLAIN с выбранным режимом и таймаутом, возвращает дерево `PlanNode` |
 | `DdlExporter` | DDL выбранной части дерева и предупреждения |

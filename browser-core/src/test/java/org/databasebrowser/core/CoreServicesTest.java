@@ -4,10 +4,10 @@ import static org.databasebrowser.core.TestAdapter.RUN;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.List;
-import org.databasebrowser.core.domain.ChangePlan;
 import org.databasebrowser.core.domain.Column;
 import org.databasebrowser.core.domain.Database;
 import org.databasebrowser.core.domain.Schema;
+import org.databasebrowser.core.domain.SchemaChangeDraft;
 import org.databasebrowser.core.domain.Table;
 import org.databasebrowser.core.domain.error.AdapterFailureException;
 import org.databasebrowser.core.domain.error.BusyTimeoutException;
@@ -22,7 +22,7 @@ import org.junit.jupiter.api.Test;
 class CoreServicesTest {
     @Test
     void appliesTheShownPlanAndRevisionOnlyOnceEvenAfterUnknownOutcome() {
-        var preview = new ChangePlan("CREATE TABLE t(x)", List.of(), List.of());
+        var preview = new SchemaChangeDraft("CREATE TABLE t(x)", List.of(), List.of());
         var revision = new Object();
         var adapter = new TestAdapter() {
             @Override
@@ -44,12 +44,12 @@ class CoreServicesTest {
             public SchemaChange schemaChange() {
                 return new SchemaChange() {
                     @Override
-                    public ChangePlan prepareCreateTable(SchemaObjectRef target, Table table) {
+                    public SchemaChangeDraft prepareCreateTable(SchemaObjectRef target, Table table) {
                         return preview;
                     }
 
                     @Override
-                    public void apply(ChangePlan plan, Object expectedRevision) {
+                    public void apply(SchemaChangeDraft plan, Object expectedRevision) {
                         assertSame(preview, plan);
                         assertSame(revision, expectedRevision);
                         throw new ChangeOutcomeUnknownException("commit status unknown");
