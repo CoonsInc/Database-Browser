@@ -9,8 +9,9 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import org.databasebrowser.core.application.CsvService;
-import org.databasebrowser.core.domain.error.CoreException;
-import org.databasebrowser.core.domain.error.ErrorCode;
+import org.databasebrowser.core.domain.error.FileAccessException;
+import org.databasebrowser.core.domain.error.InvalidInputException;
+import org.databasebrowser.core.domain.error.OperationCancelledException;
 import org.databasebrowser.core.domain.export.CsvOptions;
 import org.databasebrowser.core.domain.sql.Row;
 import org.databasebrowser.core.domain.sql.SqlBatch;
@@ -50,8 +51,8 @@ class CsvServiceTest {
         var csv = new CsvService((target, source, options, cancelled) -> fail("Invalid format reached the file port"));
         var invalid = new CsvOptions(true, '"', StandardCharsets.UTF_8, "NULL", false, 1);
 
-        assertEquals(ErrorCode.INVALID_INPUT, assertThrows(CoreException.class,
-            () -> csv.export(FILE, source(requests, closes), invalid, () -> false)).code());
+        assertThrows(InvalidInputException.class,
+            () -> csv.export(FILE, source(requests, closes), invalid, () -> false));
         assertTrue(requests.isEmpty());
         assertEquals(1, closes.get());
     }
@@ -61,15 +62,17 @@ class CsvServiceTest {
         var requests = new ArrayList<Integer>();
         var closes = new AtomicInteger();
         var cancelled = new CsvService((target, source, options, stop) -> source.fetch(1, stop).rows().size());
-        assertEquals(ErrorCode.CANCELLED, assertThrows(CoreException.class, () ->
-            cancelled.export(FILE, source(requests, closes), FULL, () -> true)).code());
+        assertThrows(OperationCancelledException.class,
+            () ->
+            cancelled.export(FILE, source(requests, closes), FULL, () -> true));
         assertTrue(requests.isEmpty());
 
         var diskError = new CsvService((target, source, options, stop) -> {
-            throw new CoreException(ErrorCode.IO, "write failed");
+            throw new FileAccessException("write failed");
         });
-        assertEquals(ErrorCode.IO, assertThrows(CoreException.class, () ->
-            diskError.export(FILE, source(requests, closes), FULL, () -> false)).code());
+        assertThrows(FileAccessException.class,
+            () ->
+            diskError.export(FILE, source(requests, closes), FULL, () -> false));
         assertEquals(2, closes.get());
     }
 

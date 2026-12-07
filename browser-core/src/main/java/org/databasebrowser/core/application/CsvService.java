@@ -6,8 +6,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.BooleanSupplier;
-import org.databasebrowser.core.domain.error.CoreException;
-import org.databasebrowser.core.domain.error.ErrorCode;
+import org.databasebrowser.core.domain.error.InvalidInputException;
 import org.databasebrowser.core.domain.export.CsvOptions;
 import org.databasebrowser.core.domain.sql.Row;
 import org.databasebrowser.core.domain.sql.SqlBatch;
@@ -30,7 +29,7 @@ public final class CsvService {
             if (target == null || options == null || options.charset() == null || options.nullText() == null
                 || options.batchSize() < 1 || options.delimiter() == '"' || options.delimiter() == '\r'
                 || options.delimiter() == '\n' || options.delimiter() == '\0') {
-                throw new CoreException(ErrorCode.INVALID_INPUT, "Недопустимые параметры CSV");
+                throw new InvalidInputException("Недопустимые параметры CSV");
             }
 
             return call(() -> files.export(target, rows, options, cancelled));

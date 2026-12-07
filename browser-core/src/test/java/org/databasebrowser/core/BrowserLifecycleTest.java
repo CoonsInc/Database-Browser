@@ -11,8 +11,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import org.databasebrowser.core.domain.connections.ConnectionValue;
-import org.databasebrowser.core.domain.error.CoreException;
-import org.databasebrowser.core.domain.error.ErrorCode;
+import org.databasebrowser.core.domain.error.ConflictException;
+import org.databasebrowser.core.domain.error.ConnectionException;
+import org.databasebrowser.core.domain.error.OperationCancelledException;
+import org.databasebrowser.core.domain.error.SessionClosedException;
+import org.databasebrowser.core.domain.error.SqlExecutionException;
 import org.databasebrowser.core.domain.sql.Row;
 import org.databasebrowser.core.domain.sql.SqlBatch;
 import org.databasebrowser.core.domain.sql.SqlCursor;
@@ -30,10 +33,10 @@ class BrowserLifecycleTest {
             var operation = service.newOperationId();
 
             assertTrue(service.cancel(operation));
-            assertEquals(ErrorCode.CANCELLED, assertThrows(CoreException.class,
-                () -> service.execute(operation, "SELECT 1", SqlOptions.defaults(1), RUN)).code());
-            assertEquals(ErrorCode.CONFLICT, assertThrows(CoreException.class,
-                () -> service.execute(operation, "SELECT 1", SqlOptions.defaults(1), RUN)).code());
+            assertThrows(OperationCancelledException.class,
+                () -> service.execute(operation, "SELECT 1", SqlOptions.defaults(1), RUN));
+            assertThrows(ConflictException.class,
+                () -> service.execute(operation, "SELECT 1", SqlOptions.defaults(1), RUN));
         }
     }
 
@@ -58,13 +61,13 @@ class BrowserLifecycleTest {
                 }
                 entered.countDown();
                 awaitCancellation(cancelled);
-                throw new CoreException(ErrorCode.CANCELLED, "cancelled");
+                throw new OperationCancelledException("cancelled");
             }
 
             @Override
             public void close() {
                 if (closes.incrementAndGet() == 1) {
-                    throw new CoreException(ErrorCode.SQL, "close failed");
+                    throw new SqlExecutionException("close failed");
                 }
             }
         };
@@ -79,7 +82,7 @@ class BrowserLifecycleTest {
             await(entered);
             assertTrue(service.cancel(operation));
             var failure = assertThrows(ExecutionException.class, () -> fetch.get(5, TimeUnit.SECONDS)).getCause();
-            assertEquals(ErrorCode.CANCELLED, assertInstanceOf(CoreException.class, failure).code());
+            assertInstanceOf(OperationCancelledException.class, failure);
             assertEquals(1, failure.getSuppressed().length);
             service.closeResult(result);
             service.closeResult(result);
@@ -102,11 +105,11 @@ class BrowserLifecycleTest {
         active.executor = (sql, timeout, atomic, stop, parameters) -> {
             running.countDown();
             awaitCancellation(stop);
-            throw new CoreException(ErrorCode.CANCELLED, "cancelled");
+            throw new OperationCancelledException("cancelled");
         };
         late.disconnect = () -> {
             if (lateCloses.incrementAndGet() == 1) {
-                throw new CoreException(ErrorCode.CONNECTION, "retry close");
+                throw new ConnectionException("retry close");
             }
         };
         independent.disconnect = independentCloses::incrementAndGet;
@@ -133,11 +136,11 @@ class BrowserLifecycleTest {
             var opening = worker.submit(() -> browser.open("test", "late", List.of(new ConnectionValue("kind", "late"))));
             await(connecting);
             var shutdown = worker.submit(browser::close);
-            assertEquals(ErrorCode.CANCELLED, failure(query).code());
+            assertInstanceOf(OperationCancelledException.class, failure(query));
             release.countDown();
 
-            assertEquals(ErrorCode.CLOSED, failure(opening).code());
-            assertEquals(ErrorCode.CONNECTION, failure(shutdown).code());
+            assertInstanceOf(SessionClosedException.class, failure(opening));
+            assertInstanceOf(ConnectionException.class, failure(shutdown));
             assertEquals(1, independentCloses.get());
             browser.close();
             assertEquals(2, lateCloses.get());
@@ -148,9 +151,8 @@ class BrowserLifecycleTest {
         }
     }
 
-    private static CoreException failure(java.util.concurrent.Future<?> future) {
-        return assertInstanceOf(CoreException.class,
-            assertThrows(ExecutionException.class, () -> future.get(5, TimeUnit.SECONDS)).getCause());
+    private static Throwable failure(java.util.concurrent.Future<?> future) {
+        return assertThrows(ExecutionException.class, () -> future.get(5, TimeUnit.SECONDS)).getCause();
     }
 
     private static void await(CountDownLatch latch) {

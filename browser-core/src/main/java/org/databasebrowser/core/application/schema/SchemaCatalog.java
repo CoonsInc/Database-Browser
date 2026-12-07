@@ -10,8 +10,7 @@ import org.databasebrowser.core.domain.Database;
 import org.databasebrowser.core.domain.Table;
 import org.databasebrowser.core.domain.Trigger;
 import org.databasebrowser.core.domain.constraints.ReferenceDetail;
-import org.databasebrowser.core.domain.error.CoreException;
-import org.databasebrowser.core.domain.error.ErrorCode;
+import org.databasebrowser.core.domain.error.ResourceNotFoundException;
 import org.databasebrowser.core.domain.schema.ObjectKind;
 import org.databasebrowser.core.domain.schema.SchemaObjectRef;
 import org.databasebrowser.core.port.SchemaReader;
@@ -63,7 +62,7 @@ final class SchemaCatalog {
     ObjectDefinition require(SchemaObjectRef object) {
         var definition = find(object);
         if (definition == null) {
-            throw new CoreException(ErrorCode.NOT_FOUND, "Объект схемы не найден");
+            throw new ResourceNotFoundException("Объект схемы не найден");
         }
         return definition;
     }

@@ -11,8 +11,8 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import org.databasebrowser.core.domain.connections.ConnectionParam;
 import org.databasebrowser.core.domain.connections.ConnectionValue;
-import org.databasebrowser.core.domain.error.CoreException;
-import org.databasebrowser.core.domain.error.ErrorCode;
+import org.databasebrowser.core.domain.error.ResourceNotFoundException;
+import org.databasebrowser.core.domain.error.SessionClosedException;
 import org.databasebrowser.core.port.AdapterFactory;
 import org.databasebrowser.core.port.TextFilePort;
 
@@ -111,14 +111,14 @@ public final class BrowserSessions implements AutoCloseable {
 
     private void checkOpen() {
         if (closing) {
-            throw new CoreException(ErrorCode.CLOSED, "Приложение завершает работу");
+            throw new SessionClosedException("Приложение завершает работу");
         }
     }
 
     private AdapterFactory factory(String adapter) {
         var factory = adapters.get(Objects.requireNonNull(adapter));
         if (factory == null) {
-            throw new CoreException(ErrorCode.UNKNOWN_ADAPTER, "Неизвестный адаптер");
+            throw new ResourceNotFoundException("Неизвестный адаптер");
         }
         return factory;
     }

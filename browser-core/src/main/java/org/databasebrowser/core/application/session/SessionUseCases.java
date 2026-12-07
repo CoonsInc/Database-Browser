@@ -12,8 +12,9 @@ import org.databasebrowser.core.application.schema.SchemaService;
 import org.databasebrowser.core.application.sql.SqlService;
 import org.databasebrowser.core.domain.connections.Capabilities;
 import org.databasebrowser.core.domain.connections.DatabaseInfo;
-import org.databasebrowser.core.domain.error.CoreException;
-import org.databasebrowser.core.domain.error.ErrorCode;
+import org.databasebrowser.core.domain.error.ResourceNotFoundException;
+import org.databasebrowser.core.domain.error.SessionClosedException;
+import org.databasebrowser.core.domain.error.WrongSessionException;
 import org.databasebrowser.core.port.AdapterProvider;
 import org.databasebrowser.core.port.TextFilePort;
 
@@ -85,10 +86,10 @@ public final class SessionUseCases implements AutoCloseable {
     public void checkOwner(UUID key) {
         UUID owner = key == null ? null : owners.get(key);
         if (owner == null) {
-            throw new CoreException(ErrorCode.NOT_FOUND, "Операция, результат или план не найдены");
+            throw new ResourceNotFoundException("Операция, результат или план не найдены");
         }
         if (!id.equals(owner)) {
-            throw new CoreException(ErrorCode.WRONG_SESSION, "Объект принадлежит другому подключению");
+            throw new WrongSessionException("Объект принадлежит другому подключению");
         }
     }
 
@@ -141,7 +142,7 @@ public final class SessionUseCases implements AutoCloseable {
 
     private void checkOpen() {
         if (closing) {
-            throw new CoreException(ErrorCode.CLOSED, "Подключение закрывается или закрыто");
+            throw new SessionClosedException("Подключение закрывается или закрыто");
         }
     }
 }

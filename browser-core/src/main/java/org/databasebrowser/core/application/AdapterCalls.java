@@ -1,8 +1,8 @@
 package org.databasebrowser.core.application;
 
 import java.util.function.Supplier;
+import org.databasebrowser.core.domain.error.AdapterFailureException;
 import org.databasebrowser.core.domain.error.CoreException;
-import org.databasebrowser.core.domain.error.ErrorCode;
 
 public final class AdapterCalls {
     private AdapterCalls() {}
@@ -13,7 +13,7 @@ public final class AdapterCalls {
         } catch (CoreException e) {
             throw e;
         } catch (RuntimeException e) {
-            throw new CoreException(ErrorCode.INTERNAL, "Внутренняя ошибка адаптера");
+            throw new AdapterFailureException("Внутренняя ошибка адаптера");
         }
     }
 

@@ -20,8 +20,11 @@ import org.databasebrowser.core.domain.Database;
 import org.databasebrowser.core.domain.Table;
 import org.databasebrowser.core.domain.columns.GeneratedMode;
 import org.databasebrowser.core.domain.constraints.ConstraintKind;
-import org.databasebrowser.core.domain.error.CoreException;
-import org.databasebrowser.core.domain.error.ErrorCode;
+import org.databasebrowser.core.domain.error.ConflictException;
+import org.databasebrowser.core.domain.error.InvalidInputException;
+import org.databasebrowser.core.domain.error.ResourceNotFoundException;
+import org.databasebrowser.core.domain.error.UnsupportedFeatureException;
+import org.databasebrowser.core.domain.error.WrongSessionException;
 import org.databasebrowser.core.domain.schema.ObjectKind;
 import org.databasebrowser.core.domain.schema.SchemaObjectRef;
 import org.databasebrowser.core.domain.schema.change.ChangeKind;
@@ -116,7 +119,7 @@ public final class SchemaService {
             return new Preparation(Optional.empty(), new ChangePlan(List.of()), problems);
         }
         if (!adapter.capabilities().changes().contains(edit.kind())) {
-            throw new CoreException(ErrorCode.UNSUPPORTED, "Адаптер не поддерживает это изменение");
+            throw new UnsupportedFeatureException("Адаптер не поддерживает это изменение");
         }
 
         Object revision = reader.revision();
@@ -134,7 +137,7 @@ public final class SchemaService {
         var changes = adapter.schemaChange();
         var plan = changes.prepare(edit);
         if (!Objects.equals(revision, reader.revision())) {
-            throw new CoreException(ErrorCode.CONFLICT, "База изменилась во время подготовки плана");
+            throw new ConflictException("База изменилась во время подготовки плана");
         }
         Optional<UUID> id = Optional.empty();
         if (!plan.blocked()) {
@@ -155,19 +158,19 @@ public final class SchemaService {
         var reader = adapter.schema();
         if (target.kind() != expected
             || snapshot.schemas().stream().noneMatch(schema -> reader.sameIdentifier(schema.name(), target.schema()))) {
-            throw new CoreException(ErrorCode.INVALID_INPUT, "Укажите существующую схему и подходящий вид объекта");
+            throw new InvalidInputException("Укажите существующую схему и подходящий вид объекта");
         }
 
         if (edit.kind() == ChangeKind.CREATE_TABLE || edit.kind() == ChangeKind.CREATE_VIEW
             || edit.kind() == ChangeKind.CREATE_INDEX) {
             if (catalog.find(target) != null) {
-                throw new CoreException(ErrorCode.CONFLICT, "Объект с таким именем уже существует");
+                throw new ConflictException("Объект с таким именем уже существует");
             }
             if (edit instanceof IndexEdit index) {
                 catalog.require(new SchemaObjectRef(session.id(), target.schema(), ObjectKind.TABLE, index.tableName()));
             }
         } else if (!catalog.require(target).editable()) {
-            throw new CoreException(ErrorCode.UNSUPPORTED, "Определение объекта недоступно для редактирования");
+            throw new UnsupportedFeatureException("Определение объекта недоступно для редактирования");
         }
     }
 
@@ -186,8 +189,11 @@ public final class SchemaService {
             session.checkOwner(id);
             var apply = plans.remove(id);
             if (apply == null) {
-                throw new CoreException(consumed.contains(id) ? ErrorCode.ALREADY_APPLIED : ErrorCode.NOT_FOUND,
-                    "Подготовьте новый план изменения");
+                String message = "Подготовьте новый план изменения";
+                if (consumed.contains(id)) {
+                    throw new ConflictException(message);
+                }
+                throw new ResourceNotFoundException(message);
             }
             consumed.add(id);
             apply.run();
@@ -229,10 +235,10 @@ public final class SchemaService {
 
     private void checkOwner(SchemaObjectRef object) {
         if (object == null) {
-            throw new CoreException(ErrorCode.INVALID_INPUT, "Укажите объект схемы");
+            throw new InvalidInputException("Укажите объект схемы");
         }
         if (!session.id().equals(object.sessionId())) {
-            throw new CoreException(ErrorCode.WRONG_SESSION, "Объект принадлежит другому подключению");
+            throw new WrongSessionException("Объект принадлежит другому подключению");
         }
     }
 }

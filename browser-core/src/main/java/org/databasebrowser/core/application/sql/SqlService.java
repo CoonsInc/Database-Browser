@@ -15,8 +15,12 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import org.databasebrowser.core.application.AdapterCalls;
 import org.databasebrowser.core.application.session.SessionUseCases;
-import org.databasebrowser.core.domain.error.CoreException;
-import org.databasebrowser.core.domain.error.ErrorCode;
+import org.databasebrowser.core.domain.error.ConflictException;
+import org.databasebrowser.core.domain.error.InvalidInputException;
+import org.databasebrowser.core.domain.error.OperationCancelledException;
+import org.databasebrowser.core.domain.error.ResourceNotFoundException;
+import org.databasebrowser.core.domain.error.SessionClosedException;
+import org.databasebrowser.core.domain.error.UnsupportedFeatureException;
 import org.databasebrowser.core.domain.sql.PlanNode;
 import org.databasebrowser.core.domain.sql.SqlBatch;
 import org.databasebrowser.core.domain.sql.SqlCursor;
@@ -51,7 +55,7 @@ public final class SqlService {
             validate(sql, options.timeout());
             checkBatchSize(options.initialBatchSize());
             if (options.atomic() && !session.capabilities().atomicSql()) {
-                throw new CoreException(ErrorCode.UNSUPPORTED, "Адаптер не поддерживает атомарное выполнение SQL");
+                throw new UnsupportedFeatureException("Адаптер не поддерживает атомарное выполнение SQL");
             }
             checkStopped(stop);
 
@@ -87,7 +91,7 @@ public final class SqlService {
             validate(sql, timeout);
             var capabilities = session.capabilities();
             if (!capabilities.queryPlan() || analyze && !capabilities.analyze()) {
-                throw new CoreException(ErrorCode.UNSUPPORTED, "Адаптер не поддерживает выбранный режим EXPLAIN");
+                throw new UnsupportedFeatureException("Адаптер не поддерживает выбранный режим EXPLAIN");
             }
             checkStopped(stop);
             return List.copyOf(plans.get().explain(sql, timeout, analyze, stop, copy(parameters)));
@@ -108,7 +112,7 @@ public final class SqlService {
             var state = results.get(id);
             if (state != null) {
                 if (state.transferred && !state.closing) {
-                    throw new CoreException(ErrorCode.CONFLICT, "Результат передан на экспорт");
+                    throw new ConflictException("Результат передан на экспорт");
                 }
                 close(state);
             }
@@ -142,8 +146,8 @@ public final class SqlService {
                                 }
                                 return null;
                             });
-                        } catch (CoreException e) {
-                            if (e.code() != ErrorCode.CLOSED || !session.isClosing()) {
+                        } catch (SessionClosedException e) {
+                            if (!session.isClosing()) {
                                 throw e;
                             }
                         }
@@ -172,7 +176,7 @@ public final class SqlService {
         session.checkOwner(id);
         var operation = operations.get(id);
         if (operation == null) {
-            throw new CoreException(ErrorCode.NOT_FOUND, "SQL-операция не найдена");
+            throw new ResourceNotFoundException("SQL-операция не найдена");
         }
         return operation;
     }
@@ -194,10 +198,10 @@ public final class SqlService {
         session.checkOwner(id);
         var state = results.get(id);
         if (state == null || state.closing) {
-            throw new CoreException(ErrorCode.NOT_FOUND, "Результат запроса закрыт");
+            throw new ResourceNotFoundException("Результат запроса закрыт");
         }
         if (state.transferred != source) {
-            throw new CoreException(ErrorCode.CONFLICT, "Результат передан на экспорт");
+            throw new ConflictException("Результат передан на экспорт");
         }
         return state;
     }
@@ -243,19 +247,19 @@ public final class SqlService {
 
     private static void validate(String sql, Duration timeout) {
         if (sql == null || sql.isBlank() || timeout == null || timeout.isZero() || timeout.isNegative()) {
-            throw new CoreException(ErrorCode.INVALID_INPUT, "Укажите SQL и положительный таймаут");
+            throw new InvalidInputException("Укажите SQL и положительный таймаут");
         }
     }
 
     private static void checkBatchSize(int size) {
         if (size < 1) {
-            throw new CoreException(ErrorCode.INVALID_INPUT, "Размер порции должен быть положительным");
+            throw new InvalidInputException("Размер порции должен быть положительным");
         }
     }
 
     private static void checkStopped(BooleanSupplier stopped) {
         if (stopped.getAsBoolean()) {
-            throw new CoreException(ErrorCode.CANCELLED, "Операция отменена");
+            throw new OperationCancelledException("Операция отменена");
         }
     }
 

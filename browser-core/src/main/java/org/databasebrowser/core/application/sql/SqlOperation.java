@@ -1,8 +1,7 @@
 package org.databasebrowser.core.application.sql;
 
 import java.util.concurrent.atomic.AtomicBoolean;
-import org.databasebrowser.core.domain.error.CoreException;
-import org.databasebrowser.core.domain.error.ErrorCode;
+import org.databasebrowser.core.domain.error.ConflictException;
 
 final class SqlOperation {
     private AtomicBoolean active = new AtomicBoolean();
@@ -10,7 +9,7 @@ final class SqlOperation {
 
     synchronized AtomicBoolean start() {
         if (started) {
-            throw new CoreException(ErrorCode.CONFLICT, "Идентификатор SQL-операции уже использован");
+            throw new ConflictException("Идентификатор SQL-операции уже использован");
         }
         started = true;
         return active;

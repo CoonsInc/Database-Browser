@@ -6,8 +6,8 @@ import static org.databasebrowser.core.application.AdapterCalls.run;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.BooleanSupplier;
-import org.databasebrowser.core.domain.error.CoreException;
-import org.databasebrowser.core.domain.error.ErrorCode;
+import org.databasebrowser.core.domain.error.InvalidInputException;
+import org.databasebrowser.core.domain.error.OperationCancelledException;
 import org.databasebrowser.core.domain.sql.SqlBatch;
 import org.databasebrowser.core.domain.sql.SqlCursor;
 
@@ -33,10 +33,10 @@ final class CsvRows implements SqlCursor {
     @Override
     public SqlBatch fetch(int size, BooleanSupplier cancelled) {
         if (cancelled.getAsBoolean()) {
-            throw new CoreException(ErrorCode.CANCELLED, "Экспорт отменён");
+            throw new OperationCancelledException("Экспорт отменён");
         }
         if (size < 1) {
-            throw new CoreException(ErrorCode.INVALID_INPUT, "Размер порции должен быть положительным");
+            throw new InvalidInputException("Размер порции должен быть положительным");
         }
         if (closed) {
             return new SqlBatch(List.of(), true);
@@ -46,7 +46,7 @@ final class CsvRows implements SqlCursor {
         var batch = call(() -> source.fetch(requested, cancelled));
         if (batch == null || batch.rows().size() > requested || batch.rows().isEmpty() && !batch.complete()
             || batch.rows().stream().anyMatch(row -> row.values().size() != columns().size())) {
-            throw new CoreException(ErrorCode.INVALID_INPUT, "Некорректная порция CSV");
+            throw new InvalidInputException("Некорректная порция CSV");
         }
         if (batch.complete()) {
             // Освобождаем источник до публикации файла.

@@ -11,8 +11,10 @@ import org.databasebrowser.core.domain.DdlOperation;
 import org.databasebrowser.core.domain.Schema;
 import org.databasebrowser.core.domain.Table;
 import org.databasebrowser.core.domain.connections.Capabilities;
-import org.databasebrowser.core.domain.error.CoreException;
-import org.databasebrowser.core.domain.error.ErrorCode;
+import org.databasebrowser.core.domain.error.AdapterFailureException;
+import org.databasebrowser.core.domain.error.BusyTimeoutException;
+import org.databasebrowser.core.domain.error.ChangeOutcomeUnknownException;
+import org.databasebrowser.core.domain.error.ConflictException;
 import org.databasebrowser.core.domain.schema.change.ChangeKind;
 import org.databasebrowser.core.domain.schema.change.SchemaEdit;
 import org.databasebrowser.core.domain.sql.SqlOptions;
@@ -58,7 +60,7 @@ class CoreUseCasesTest {
                     public void apply(ChangePlan plan, Object expectedRevision) {
                         assertSame(preview, plan);
                         assertSame(revision, expectedRevision);
-                        throw new CoreException(ErrorCode.OUTCOME_UNKNOWN, "commit status unknown");
+                        throw new ChangeOutcomeUnknownException("commit status unknown");
                     }
                 };
             }
@@ -72,10 +74,8 @@ class CoreUseCasesTest {
             var preparation = schema.prepareCreateTable(table);
             assertSame(preview, preparation.preview());
             var id = preparation.planId().orElseThrow();
-            assertEquals(ErrorCode.OUTCOME_UNKNOWN,
-                assertThrows(CoreException.class, () -> schema.applyChange(id)).code());
-            assertEquals(ErrorCode.ALREADY_APPLIED,
-                assertThrows(CoreException.class, () -> schema.applyChange(id)).code());
+            assertThrows(ChangeOutcomeUnknownException.class, () -> schema.applyChange(id));
+            assertThrows(ConflictException.class, () -> schema.applyChange(id));
         }
     }
 
@@ -85,15 +85,14 @@ class CoreUseCasesTest {
         try (var browser = TestAdapter.browser(values -> adapter);
              var session = browser.open("test", "one", List.of())) {
             var service = session.sql();
-            var diagnostic = new CoreException(ErrorCode.BUSY_TIMEOUT, "busy", 5, "safe");
+            var diagnostic = new BusyTimeoutException("busy", 5, "safe");
             adapter.executor = (sql, timeout, atomic, stop, parameters) -> { throw diagnostic; };
-            assertSame(diagnostic, assertThrows(CoreException.class,
+            assertSame(diagnostic, assertThrows(BusyTimeoutException.class,
                 () -> service.execute(service.newOperationId(), "SELECT 1", SqlOptions.defaults(1), RUN)));
 
             adapter.executor = (sql, timeout, atomic, stop, parameters) -> { throw new IllegalStateException("private"); };
-            var failure = assertThrows(CoreException.class,
+            var failure = assertThrows(AdapterFailureException.class,
                 () -> service.execute(service.newOperationId(), "SELECT 1", SqlOptions.defaults(1), RUN));
-            assertEquals(ErrorCode.INTERNAL, failure.code());
             assertFalse(failure.getMessage().contains("private"));
         }
     }
