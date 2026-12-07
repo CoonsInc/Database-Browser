@@ -9,12 +9,17 @@
 | `AdapterFactory` | `availableParams()` описывает форму, `connect(values)` открывает подключение |
 | `AdapterProvider` | Порты одного открытого подключения, `DatabaseInfo`, `Capabilities`, проверка и закрытие |
 | `SchemaReader` | Дерево схемы, ревизия, правила сравнения имён и ссылки в исходных определениях |
-| `SchemaChange` | Варианты для формы, `prepare(edit)` возвращает `ChangePlan`, `apply(plan, expectedRevision)` применяет его |
+| `Vocabluary` | Списки типов данных, видов ограничений, режимов вычисляемых колонок, событий и моментов срабатывания триггеров |
+| `SchemaChange` | `prepare(edit)` возвращает `ChangePlan`, `apply(plan, expectedRevision)` применяет его |
 | `SqlExecutor` | Параметризованный SQL с таймаутом и сигналом отмены, результатом служит `SqlCursor` |
 | `QueryPlanReader` | Параметризованный EXPLAIN с выбранным режимом и таймаутом |
 | `DdlExporter` | DDL выбранной части дерева и предупреждения |
 | `TextFilePort` | Запись текста предпросмотра по `Path` |
 | `CsvExportPort` | Запись порций из `SqlCursor` с параметрами `CsvOptions` |
+
+`AdapterProvider.vocabluary()` предоставляет варианты диалекта открытого подключения.
+`SchemaService` отдаёт списки формам. Подпись варианта берётся из `type()`, а для
+`DataType` из `name()`. Детали ограничений заполняются для конкретного объекта схемы.
 
 Для SQL и CSV используется интерфейс `domain.sql.SqlCursor`. `SqlService` управляет
 курсорами запросов и может передать эксклюзивный доступ к оставшимся строкам.

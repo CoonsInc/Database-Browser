@@ -18,6 +18,7 @@ import org.databasebrowser.core.domain.ChangePlan;
 import org.databasebrowser.core.domain.DataType;
 import org.databasebrowser.core.domain.Database;
 import org.databasebrowser.core.domain.Table;
+import org.databasebrowser.core.domain.columns.GeneratedMode;
 import org.databasebrowser.core.domain.constraints.ConstraintKind;
 import org.databasebrowser.core.domain.error.CoreException;
 import org.databasebrowser.core.domain.error.ErrorCode;
@@ -27,6 +28,8 @@ import org.databasebrowser.core.domain.schema.change.ChangeKind;
 import org.databasebrowser.core.domain.schema.change.IndexEdit;
 import org.databasebrowser.core.domain.schema.change.SchemaEdit;
 import org.databasebrowser.core.domain.schema.change.TableEdit;
+import org.databasebrowser.core.domain.triggers.TriggerEvent;
+import org.databasebrowser.core.domain.triggers.TriggerTiming;
 import org.databasebrowser.core.port.AdapterProvider;
 import org.databasebrowser.core.port.TextFilePort;
 
@@ -48,12 +51,28 @@ public final class SchemaService {
     }
 
     public List<DataType> availableTypes() {
-        return session.work(() -> List.copyOf(adapter.schemaChange().availableTypes()));
+        return session.work(() -> List.copyOf(adapter.vocabluary().availableDataType()));
+    }
+
+    public List<ConstraintKind> availableConstraintKinds() {
+        return session.work(() -> List.copyOf(adapter.vocabluary().availableConstraintKind()));
     }
 
     public Optional<ConstraintKind> primaryKeyKind() {
-        return session.work(() -> adapter.schemaChange().availableConstraintKinds().stream()
+        return session.work(() -> adapter.vocabluary().availableConstraintKind().stream()
             .filter(ConstraintKind::primaryKey).findFirst());
+    }
+
+    public List<GeneratedMode> availableGeneratedModes() {
+        return session.work(() -> List.copyOf(adapter.vocabluary().availableGeneratedMode()));
+    }
+
+    public List<TriggerEvent> availableTriggerEvents() {
+        return session.work(() -> List.copyOf(adapter.vocabluary().availableTriggerEvent()));
+    }
+
+    public List<TriggerTiming> availableTriggerTimings() {
+        return session.work(() -> List.copyOf(adapter.vocabluary().availableTriggerTiming()));
     }
 
     public Database readSchema() {

@@ -6,13 +6,11 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.util.List;
 import org.databasebrowser.core.domain.ChangePlan;
 import org.databasebrowser.core.domain.Column;
-import org.databasebrowser.core.domain.DataType;
 import org.databasebrowser.core.domain.Database;
 import org.databasebrowser.core.domain.DdlOperation;
 import org.databasebrowser.core.domain.Schema;
 import org.databasebrowser.core.domain.Table;
 import org.databasebrowser.core.domain.connections.Capabilities;
-import org.databasebrowser.core.domain.constraints.ConstraintKind;
 import org.databasebrowser.core.domain.error.CoreException;
 import org.databasebrowser.core.domain.error.ErrorCode;
 import org.databasebrowser.core.domain.schema.change.ChangeKind;
@@ -51,16 +49,6 @@ class CoreUseCasesTest {
             @Override
             public SchemaChange schemaChange() {
                 return new SchemaChange() {
-                    @Override
-                    public List<DataType> availableTypes() {
-                        return List.of();
-                    }
-
-                    @Override
-                    public List<ConstraintKind> availableConstraintKinds() {
-                        return List.of();
-                    }
-
                     @Override
                     public ChangePlan prepare(SchemaEdit edit) {
                         return preview;

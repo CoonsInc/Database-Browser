@@ -19,6 +19,8 @@ public interface AdapterProvider extends AutoCloseable {
 
     SqlExecutor sql();
 
+    Vocabulary vocabluary();
+
     SchemaChange schemaChange();
 
     DdlExporter ddlExporter();

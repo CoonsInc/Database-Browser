@@ -16,6 +16,7 @@ import org.databasebrowser.core.port.QueryPlanReader;
 import org.databasebrowser.core.port.SchemaChange;
 import org.databasebrowser.core.port.SchemaReader;
 import org.databasebrowser.core.port.SqlExecutor;
+import org.databasebrowser.core.port.Vocabulary;
 
 class TestAdapter implements AdapterProvider {
     static final BooleanSupplier RUN = () -> false;
@@ -50,6 +51,11 @@ class TestAdapter implements AdapterProvider {
     @Override
     public SqlExecutor sql() {
         return executor;
+    }
+
+    @Override
+    public Vocabulary vocabluary() {
+        throw new UnsupportedOperationException();
     }
 
     @Override
