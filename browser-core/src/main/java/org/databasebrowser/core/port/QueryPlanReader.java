@@ -3,7 +3,7 @@ package org.databasebrowser.core.port;
 import java.time.Duration;
 import java.util.List;
 import java.util.function.BooleanSupplier;
-import org.databasebrowser.core.domain.sql.PlanNode;
+import org.databasebrowser.core.domain.plan.PlanNode;
 import org.jspecify.annotations.Nullable;
 
 public interface QueryPlanReader {

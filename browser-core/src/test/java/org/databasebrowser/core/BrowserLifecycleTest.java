@@ -10,10 +10,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
-import org.databasebrowser.core.domain.connections.ConnectionValue;
 import org.databasebrowser.core.domain.error.ConflictException;
 import org.databasebrowser.core.domain.error.ConnectionException;
+import org.databasebrowser.core.domain.error.CoreException;
 import org.databasebrowser.core.domain.error.OperationCancelledException;
+import org.databasebrowser.core.domain.error.ResourceNotFoundException;
 import org.databasebrowser.core.domain.error.SessionClosedException;
 import org.databasebrowser.core.domain.error.SqlExecutionException;
 import org.databasebrowser.core.domain.sql.Row;
@@ -93,66 +94,70 @@ class BrowserLifecycleTest {
     }
 
     @Test
-    void shutdownCancelsActiveWorkBeforeWaitingForLateOpenAndRetriesFailures() throws Exception {
-        var active = new TestAdapter();
-        var late = new TestAdapter();
-        var independent = new TestAdapter();
+    void requiresClosingTheCurrentConnectionBeforeOpeningAnother() {
+        var opens = new AtomicInteger();
+        var closes = new AtomicInteger();
+        try (var connections = TestAdapter.browser(values -> {
+            opens.incrementAndGet();
+            var adapter = new TestAdapter();
+            adapter.disconnect = closes::incrementAndGet;
+            return adapter;
+        })) {
+            var first = connections.open("test", "one", List.of());
+            var operation = first.sql().newOperationId();
+            assertThrows(ConflictException.class,
+                () -> connections.open("test", "two", List.of()));
+            assertEquals(1, opens.get());
+
+            first.close();
+            try (var second = connections.open("test", "two", List.of())) {
+                assertEquals(1, closes.get());
+                assertThrows(SessionClosedException.class,
+                    () -> first.sql().cancel(operation));
+                assertThrows(ResourceNotFoundException.class,
+                    () -> second.sql().cancel(operation));
+            }
+            assertEquals(2, closes.get());
+        }
+    }
+
+    @Test
+    void shutdownCancelsActiveWorkAndRetriesFailedConnectionClose() throws Exception {
+        var adapter = new TestAdapter();
         var running = new CountDownLatch(1);
-        var connecting = new CountDownLatch(1);
-        var release = new CountDownLatch(1);
-        var lateCloses = new AtomicInteger();
-        var independentCloses = new AtomicInteger();
-        active.executor = (sql, timeout, atomic, stop, parameters) -> {
+        var closes = new AtomicInteger();
+        adapter.executor = (sql, timeout, atomic, stop, parameters) -> {
             running.countDown();
             awaitCancellation(stop);
             throw new OperationCancelledException("cancelled");
         };
-        late.disconnect = () -> {
-            if (lateCloses.incrementAndGet() == 1) {
+        adapter.disconnect = () -> {
+            if (closes.incrementAndGet() == 1) {
                 throw new ConnectionException("retry close");
             }
         };
-        independent.disconnect = independentCloses::incrementAndGet;
 
-        var browser = TestAdapter.browser(values -> {
-            if (values.isEmpty()) {
-                return active;
-            }
-            if (values.get(0).value().equals("independent")) {
-                return independent;
-            }
-            connecting.countDown();
-            await(release);
-            return late;
-        });
-        var worker = Executors.newFixedThreadPool(3);
-        try {
-            var sql = browser.open("test", "one", List.of()).sql();
+        var worker = Executors.newSingleThreadExecutor();
+        try (var connections = TestAdapter.browser(values -> adapter)) {
+            var sql = connections.open("test", "one", List.of()).sql();
             var op = sql.newOperationId();
             var query = worker.submit(() -> sql.execute(op, "SELECT 1", SqlOptions.defaults(1), RUN));
             await(running);
-            browser.open("test", "independent", List.of(new ConnectionValue("kind", "independent")));
 
-            var opening = worker.submit(() -> browser.open("test", "late", List.of(new ConnectionValue("kind", "late"))));
-            await(connecting);
-            var shutdown = worker.submit(browser::close);
+            assertThrows(ConnectionException.class, connections::close);
             assertInstanceOf(OperationCancelledException.class, failure(query));
-            release.countDown();
-
-            assertInstanceOf(SessionClosedException.class, failure(opening));
-            assertInstanceOf(ConnectionException.class, failure(shutdown));
-            assertEquals(1, independentCloses.get());
-            browser.close();
-            assertEquals(2, lateCloses.get());
+            assertThrows(SessionClosedException.class,
+                () -> connections.open("test", "two", List.of()));
+            connections.close();
+            assertEquals(2, closes.get());
         } finally {
-            release.countDown();
             worker.shutdownNow();
-            browser.close();
         }
     }
 
-    private static Throwable failure(java.util.concurrent.Future<?> future) {
-        return assertThrows(ExecutionException.class, () -> future.get(5, TimeUnit.SECONDS)).getCause();
+    private static CoreException failure(java.util.concurrent.Future<?> future) {
+        return assertInstanceOf(CoreException.class,
+            assertThrows(ExecutionException.class, () -> future.get(5, TimeUnit.SECONDS)).getCause());
     }
 
     private static void await(CountDownLatch latch) {

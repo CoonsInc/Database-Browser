@@ -5,7 +5,7 @@ JavaFX выполняет обращения к ядру в фоновой за�
 
 ```java
 var adapters = Map.of(SqliteAdapterFactory.ID, new SqliteAdapterFactory());
-try (var browser = new BrowserSessions(adapters, new LocalTextFiles());
+try (var browser = new ConnectionService(adapters, new LocalTextFiles());
      var db = browser.open("sqlite", "Работа", List.of(new ConnectionValue("location", "local.db")))) {
     var schema = db.schema();
     var type = schema.availableTypes().get(0);

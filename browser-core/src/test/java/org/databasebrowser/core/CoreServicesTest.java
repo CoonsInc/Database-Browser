@@ -7,32 +7,24 @@ import java.util.List;
 import org.databasebrowser.core.domain.ChangePlan;
 import org.databasebrowser.core.domain.Column;
 import org.databasebrowser.core.domain.Database;
-import org.databasebrowser.core.domain.DdlOperation;
 import org.databasebrowser.core.domain.Schema;
 import org.databasebrowser.core.domain.Table;
-import org.databasebrowser.core.domain.connections.Capabilities;
 import org.databasebrowser.core.domain.error.AdapterFailureException;
 import org.databasebrowser.core.domain.error.BusyTimeoutException;
 import org.databasebrowser.core.domain.error.ChangeOutcomeUnknownException;
 import org.databasebrowser.core.domain.error.ConflictException;
-import org.databasebrowser.core.domain.schema.change.ChangeKind;
-import org.databasebrowser.core.domain.schema.change.SchemaEdit;
+import org.databasebrowser.core.domain.schema.SchemaObjectRef;
 import org.databasebrowser.core.domain.sql.SqlOptions;
 import org.databasebrowser.core.port.SchemaChange;
 import org.databasebrowser.core.port.SchemaReader;
 import org.junit.jupiter.api.Test;
 
-class CoreUseCasesTest {
+class CoreServicesTest {
     @Test
     void appliesTheShownPlanAndRevisionOnlyOnceEvenAfterUnknownOutcome() {
-        var preview = new ChangePlan(List.of(new DdlOperation("CREATE TABLE t(x)", List.of(), List.of())));
+        var preview = new ChangePlan("CREATE TABLE t(x)", List.of(), List.of());
         var revision = new Object();
         var adapter = new TestAdapter() {
-            @Override
-            public Capabilities capabilities() {
-                return new Capabilities(java.util.Set.of(ChangeKind.CREATE_TABLE), true, false, false);
-            }
-
             @Override
             public SchemaReader schema() {
                 return new SchemaReader() {
@@ -52,7 +44,7 @@ class CoreUseCasesTest {
             public SchemaChange schemaChange() {
                 return new SchemaChange() {
                     @Override
-                    public ChangePlan prepare(SchemaEdit edit) {
+                    public ChangePlan prepareCreateTable(SchemaObjectRef target, Table table) {
                         return preview;
                     }
 

@@ -8,7 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
-import org.databasebrowser.core.application.CsvService;
+import org.databasebrowser.core.application.services.CsvService;
 import org.databasebrowser.core.domain.error.FileAccessException;
 import org.databasebrowser.core.domain.error.InvalidInputException;
 import org.databasebrowser.core.domain.error.OperationCancelledException;

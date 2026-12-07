@@ -1,7 +1,6 @@
-package org.databasebrowser.core.application.sql;
+package org.databasebrowser.core.application.services;
 
-import static org.databasebrowser.core.application.AdapterCalls.combine;
-import static org.databasebrowser.core.application.AdapterCalls.run;
+import static org.databasebrowser.core.application.CleanupFailures.combine;
 
 import java.time.Duration;
 import java.util.LinkedHashMap;
@@ -10,41 +9,43 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
-import java.util.function.Supplier;
-import org.databasebrowser.core.application.AdapterCalls;
-import org.databasebrowser.core.application.session.SessionUseCases;
+import org.databasebrowser.core.application.DatabaseServices;
+import org.databasebrowser.core.application.sql.SqlResult;
+import org.databasebrowser.core.domain.error.AdapterFailureException;
 import org.databasebrowser.core.domain.error.ConflictException;
+import org.databasebrowser.core.domain.error.CoreException;
 import org.databasebrowser.core.domain.error.InvalidInputException;
 import org.databasebrowser.core.domain.error.OperationCancelledException;
 import org.databasebrowser.core.domain.error.ResourceNotFoundException;
-import org.databasebrowser.core.domain.error.SessionClosedException;
-import org.databasebrowser.core.domain.error.UnsupportedFeatureException;
-import org.databasebrowser.core.domain.sql.PlanNode;
+import org.databasebrowser.core.domain.plan.PlanNode;
 import org.databasebrowser.core.domain.sql.SqlBatch;
 import org.databasebrowser.core.domain.sql.SqlCursor;
 import org.databasebrowser.core.domain.sql.SqlOptions;
-import org.databasebrowser.core.port.QueryPlanReader;
-import org.databasebrowser.core.port.SqlExecutor;
+import org.databasebrowser.core.port.AdapterProvider;
 import org.jspecify.annotations.Nullable;
 
 public final class SqlService {
-    private final SessionUseCases session;
-    private final Supplier<SqlExecutor> executor;
-    private final Supplier<QueryPlanReader> plans;
+    private final DatabaseServices connection;
+    private final AdapterProvider adapter;
     private final Map<UUID, SqlOperation> operations = new ConcurrentHashMap<>();
     private final Map<UUID, SqlResultState> results = new LinkedHashMap<>();
 
-    public SqlService(SessionUseCases session, Supplier<SqlExecutor> executor, Supplier<QueryPlanReader> plans) {
-        this.session = session;
-        this.executor = executor;
-        this.plans = plans;
+    public SqlService(DatabaseServices connection, AdapterProvider adapter) {
+        this.connection = connection;
+        this.adapter = adapter;
     }
 
     public UUID newOperationId() {
-        UUID id = session.newId();
+        connection.checkOpen();
+        UUID id = UUID.randomUUID();
         operations.put(id, new SqlOperation());
+        if (connection.isClosing()) {
+            operations.remove(id);
+            connection.checkOpen();
+        }
         return id;
     }
 
@@ -54,14 +55,11 @@ public final class SqlService {
         return start(operation, cancelled, stop -> {
             validate(sql, options.timeout());
             checkBatchSize(options.initialBatchSize());
-            if (options.atomic() && !session.capabilities().atomicSql()) {
-                throw new UnsupportedFeatureException("Адаптер не поддерживает атомарное выполнение SQL");
-            }
             checkStopped(stop);
 
             long started = System.nanoTime();
-            UUID resultId = session.newId();
-            var cursor = executor.get().query(sql, options.timeout(), options.atomic(), stop, copy(parameters));
+            UUID resultId = UUID.randomUUID();
+            var cursor = adapter.sql().query(sql, options.timeout(), options.atomic(), stop, copy(parameters));
             var state = new SqlResultState(resultId, cursor, operation);
             results.put(resultId, state);
             try {
@@ -89,12 +87,8 @@ public final class SqlService {
         BooleanSupplier cancelled, @Nullable Object... parameters) {
         return start(operation(id), cancelled, stop -> {
             validate(sql, timeout);
-            var capabilities = session.capabilities();
-            if (!capabilities.queryPlan() || analyze && !capabilities.analyze()) {
-                throw new UnsupportedFeatureException("Адаптер не поддерживает выбранный режим EXPLAIN");
-            }
             checkStopped(stop);
-            return List.copyOf(plans.get().explain(sql, timeout, analyze, stop, copy(parameters)));
+            return List.copyOf(adapter.queryPlans().explain(sql, timeout, analyze, stop, copy(parameters)));
         });
     }
 
@@ -103,12 +97,15 @@ public final class SqlService {
     }
 
     public SqlBatch fetchRows(UUID id, int size, BooleanSupplier cancelled) {
-        return session.work(() -> fetch(readable(id, false), size, cancelled));
+        synchronized (connection) {
+            connection.checkOpen();
+            return fetch(readable(id, false), size, cancelled);
+        }
     }
 
     public void closeResult(UUID id) {
-        session.work(() -> {
-            session.checkOwner(id);
+        synchronized (connection) {
+            connection.checkOpen();
             var state = results.get(id);
             if (state != null) {
                 if (state.transferred && !state.closing) {
@@ -116,13 +113,13 @@ public final class SqlService {
                 }
                 close(state);
             }
-            return null;
-        });
+        }
     }
 
     /** Передаёт исключительное право чтения оставшихся строк владельцу курсора. */
     public SqlCursor remainingRows(UUID id) {
-        return session.work(() -> {
+        synchronized (connection) {
+            connection.checkOpen();
             var state = readable(id, false);
             state.transferred = true;
             return new SqlCursor() {
@@ -133,28 +130,22 @@ public final class SqlService {
 
                 @Override
                 public SqlBatch fetch(int size, BooleanSupplier cancelled) {
-                    return session.work(() -> SqlService.this.fetch(readable(id, true), size, cancelled));
+                    synchronized (connection) {
+                        connection.checkOpen();
+                        return SqlService.this.fetch(readable(id, true), size, cancelled);
+                    }
                 }
 
                 @Override
                 public void close() {
-                    if (!session.isClosing()) {
-                        try {
-                            session.work(() -> {
-                                if (results.containsKey(id)) {
-                                    SqlService.this.close(state);
-                                }
-                                return null;
-                            });
-                        } catch (SessionClosedException e) {
-                            if (!session.isClosing()) {
-                                throw e;
-                            }
+                    synchronized (connection) {
+                        if (!connection.isClosing() && results.containsKey(id)) {
+                            SqlService.this.close(state);
                         }
                     }
                 }
             };
-        });
+        }
     }
 
     public void closeResources() {
@@ -173,8 +164,8 @@ public final class SqlService {
     }
 
     private SqlOperation operation(UUID id) {
-        session.checkOwner(id);
-        var operation = operations.get(id);
+        connection.checkOpen();
+        var operation = id == null ? null : operations.get(id);
         if (operation == null) {
             throw new ResourceNotFoundException("SQL-операция не найдена");
         }
@@ -184,18 +175,25 @@ public final class SqlService {
     private <T> T start(SqlOperation operation, BooleanSupplier cancelled, Function<BooleanSupplier, T> action) {
         var active = operation.start();
         try {
-            return session.work(() -> {
-                BooleanSupplier stop = () -> active.get() || session.isClosing() || cancelled.getAsBoolean();
+            synchronized (connection) {
+                connection.checkOpen();
+                BooleanSupplier stop = () -> active.get() || connection.isClosing() || cancelled.getAsBoolean();
                 checkStopped(stop);
-                return action.apply(stop);
-            });
+                try {
+                    return action.apply(stop);
+                } catch (CoreException error) {
+                    throw error;
+                } catch (RuntimeException error) {
+                    throw new AdapterFailureException("Внутренняя ошибка адаптера");
+                }
+            }
         } finally {
             operation.finish(active);
         }
     }
 
     private SqlResultState readable(UUID id, boolean source) {
-        session.checkOwner(id);
+        connection.checkOpen();
         var state = results.get(id);
         if (state == null || state.closing) {
             throw new ResourceNotFoundException("Результат запроса закрыт");
@@ -210,7 +208,7 @@ public final class SqlService {
         checkBatchSize(size);
         var active = state.operation.startFetch();
         try {
-            return read(state, size, () -> active.get() || session.isClosing() || cancelled.getAsBoolean());
+            return read(state, size, () -> active.get() || connection.isClosing() || cancelled.getAsBoolean());
         } catch (RuntimeException e) {
             if (!state.closing) {
                 closeAfterFailure(state, e);
@@ -223,7 +221,7 @@ public final class SqlService {
 
     private SqlBatch read(SqlResultState state, int size, BooleanSupplier stopped) {
         checkStopped(stopped);
-        var batch = AdapterCalls.call(() -> state.cursor.fetch(size, stopped));
+        var batch = state.cursor.fetch(size, stopped);
         checkStopped(stopped);
         if (batch.complete()) {
             close(state);
@@ -233,7 +231,7 @@ public final class SqlService {
 
     private void close(SqlResultState state) {
         state.closing = true;
-        run(state.cursor::close);
+        state.cursor.close();
         results.remove(state.id);
     }
 
@@ -271,5 +269,48 @@ public final class SqlService {
             }
         }
         return copy;
+    }
+
+    private static final class SqlOperation {
+        private AtomicBoolean active = new AtomicBoolean();
+        private boolean started;
+
+        synchronized AtomicBoolean start() {
+            if (started) {
+                throw new ConflictException("Идентификатор SQL-операции уже использован");
+            }
+            started = true;
+            return active;
+        }
+
+        synchronized AtomicBoolean startFetch() {
+            active = new AtomicBoolean();
+            return active;
+        }
+
+        synchronized void finish(AtomicBoolean signal) {
+            if (active == signal) {
+                active = null;
+            }
+        }
+
+        synchronized boolean cancel() {
+            return active != null && !active.getAndSet(true);
+        }
+    }
+
+    private static final class SqlResultState {
+        final UUID id;
+        final SqlCursor cursor;
+        final SqlOperation operation;
+        List<String> columns;
+        boolean transferred;
+        boolean closing;
+
+        SqlResultState(UUID id, SqlCursor cursor, SqlOperation operation) {
+            this.id = id;
+            this.cursor = cursor;
+            this.operation = operation;
+        }
     }
 }

@@ -1,13 +1,16 @@
 package org.databasebrowser.core.domain;
 
 import java.util.List;
+import java.util.Objects;
 
-public record ChangePlan(List<DdlOperation> operations) {
+public record ChangePlan(String ddl, List<String> warnings, List<String> errors) {
     public ChangePlan {
-        operations = List.copyOf(operations);
+        Objects.requireNonNull(ddl);
+        warnings = List.copyOf(warnings);
+        errors = List.copyOf(errors);
     }
 
     public boolean blocked() {
-        return operations.stream().anyMatch(operation -> !operation.errors().isEmpty());
+        return !errors.isEmpty();
     }
 }

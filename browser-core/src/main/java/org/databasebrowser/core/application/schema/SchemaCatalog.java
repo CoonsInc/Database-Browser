@@ -5,7 +5,6 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 import org.databasebrowser.core.domain.Database;
 import org.databasebrowser.core.domain.Table;
 import org.databasebrowser.core.domain.Trigger;
@@ -15,14 +14,12 @@ import org.databasebrowser.core.domain.schema.ObjectKind;
 import org.databasebrowser.core.domain.schema.SchemaObjectRef;
 import org.databasebrowser.core.port.SchemaReader;
 
-final class SchemaCatalog {
-    private final UUID sessionId;
+public final class SchemaCatalog {
     private final SchemaReader reader;
     private final Map<SchemaObjectRef, ObjectDefinition> definitions = new LinkedHashMap<>();
     private final Map<SchemaObjectRef, List<SchemaObjectRef>> knownDependencies = new LinkedHashMap<>();
 
-    SchemaCatalog(UUID sessionId, SchemaReader reader, Database database) {
-        this.sessionId = sessionId;
+    public SchemaCatalog(SchemaReader reader, Database database) {
         this.reader = reader;
 
         for (var schema : database.schemas()) {
@@ -55,11 +52,11 @@ final class SchemaCatalog {
         }
     }
 
-    List<ObjectDefinition> definitions() {
+    public List<ObjectDefinition> definitions() {
         return List.copyOf(definitions.values());
     }
 
-    ObjectDefinition require(SchemaObjectRef object) {
+    public ObjectDefinition require(SchemaObjectRef object) {
         var definition = find(object);
         if (definition == null) {
             throw new ResourceNotFoundException("Объект схемы не найден");
@@ -67,7 +64,7 @@ final class SchemaCatalog {
         return definition;
     }
 
-    ObjectDefinition find(SchemaObjectRef object) {
+    public ObjectDefinition find(SchemaObjectRef object) {
         if (object == null || object.schema() == null || object.name() == null) {
             return null;
         }
@@ -85,7 +82,7 @@ final class SchemaCatalog {
         return List.copyOf(direct);
     }
 
-    Dependencies dependencies(SchemaObjectRef object) {
+    public Dependencies dependencies(SchemaObjectRef object) {
         var canonical = require(object).object();
         var usedBy = definitions.keySet().stream()
             .filter(other -> requires(other).contains(canonical)).toList();
@@ -97,7 +94,7 @@ final class SchemaCatalog {
         return object.kind() == ObjectKind.VIEW || object.kind() == ObjectKind.TRIGGER;
     }
 
-    Table table(Database database, SchemaObjectRef object) {
+    public Table table(Database database, SchemaObjectRef object) {
         if (object == null || object.kind() != ObjectKind.TABLE || object.schema() == null || object.name() == null) {
             return null;
         }
@@ -122,7 +119,7 @@ final class SchemaCatalog {
     }
 
     private SchemaObjectRef ref(String schema, ObjectKind kind, String name) {
-        return new SchemaObjectRef(sessionId, schema, kind, name);
+        return new SchemaObjectRef(schema, kind, name);
     }
 
     private void dependsOn(SchemaObjectRef object, SchemaObjectRef required) {

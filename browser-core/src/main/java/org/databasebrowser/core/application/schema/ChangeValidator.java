@@ -1,24 +1,19 @@
-package org.databasebrowser.core.application;
+package org.databasebrowser.core.application.schema;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BiPredicate;
-import org.databasebrowser.core.application.schema.FormProblem;
 import org.databasebrowser.core.domain.Column;
 import org.databasebrowser.core.domain.Constraint;
+import org.databasebrowser.core.domain.Index;
 import org.databasebrowser.core.domain.Table;
+import org.databasebrowser.core.domain.View;
 import org.databasebrowser.core.domain.columns.DefaultValue;
 import org.databasebrowser.core.domain.columns.GeneratedValue;
 import org.databasebrowser.core.domain.constraints.ColumnsDetail;
 import org.databasebrowser.core.domain.constraints.ExpressionDetail;
 import org.databasebrowser.core.domain.constraints.ReferenceDetail;
-import org.databasebrowser.core.domain.schema.change.ChangeKind;
-import org.databasebrowser.core.domain.schema.change.ColumnEdit;
-import org.databasebrowser.core.domain.schema.change.ConstraintEdit;
-import org.databasebrowser.core.domain.schema.change.IndexEdit;
-import org.databasebrowser.core.domain.schema.change.SchemaEdit;
-import org.databasebrowser.core.domain.schema.change.TableEdit;
-import org.databasebrowser.core.domain.schema.change.ViewEdit;
+import org.databasebrowser.core.domain.schema.SchemaObjectRef;
 
 public final class ChangeValidator {
     private final BiPredicate<String, String> sameIdentifier;
@@ -27,85 +22,78 @@ public final class ChangeValidator {
         this.sameIdentifier = sameIdentifier;
     }
 
-    public List<FormProblem> validate(SchemaEdit edit, Table existing) {
+    public List<FormProblem> target(SchemaObjectRef target) {
         List<FormProblem> problems = new ArrayList<>();
-        if (edit == null || edit.target() == null) {
+        if (target == null) {
             add(problems, "required", "target", "Укажите объект изменения");
-            return problems;
+        } else {
+            text(target.schema(), "target.schema", problems);
+            text(target.name(), "target.name", problems);
         }
+        return problems;
+    }
 
-        text(edit.target().schema(), "target.schema", problems);
-        text(edit.target().name(), "target.name", problems);
-        if (edit instanceof TableEdit change) {
-            if (change.kind() == ChangeKind.CREATE_TABLE) {
-                table(change.table(), problems);
-            }
-        } else if (edit instanceof ColumnEdit change) {
-            if (change.kind() != ChangeKind.DROP_COLUMN) {
-                column(change.column(), "column", problems);
-            }
-            if (change.kind() != ChangeKind.ADD_COLUMN) {
-                text(change.existingName(), "originalName", problems);
-                if (existing != null && knownName(change.existingName())
-                    && !contains(names(existing), change.existingName())) {
-                    add(problems, "unknown_column", "originalName", "Столбец не найден");
-                }
-            }
-            if (existing != null && change.column() != null
-                && duplicateColumn(existing, change)) {
-                add(problems, "duplicate", "column.name", "Столбец уже существует");
-            }
-        } else if (edit instanceof ConstraintEdit change) {
-            if (change.kind() == ChangeKind.ADD_CONSTRAINT) {
-                constraint(change.constraint(), existing == null ? null : names(existing), "constraint", problems);
-                if (existing != null && change.constraint() != null) {
-                    var constraint = change.constraint();
-                    if (constraint.kind().primaryKey()
-                        && existing.constraints().stream().anyMatch(key -> key.kind().primaryKey())) {
-                        add(problems, "multiple_primary_keys", "constraint", "У таблицы уже есть первичный ключ");
-                    }
-                    if (constraint.name() != null && contains(existing.constraints().stream()
-                        .map(Constraint::name).filter(java.util.Objects::nonNull).toList(), constraint.name())) {
-                        add(problems, "duplicate", "constraint.name", "Ограничение уже существует");
-                    }
-                }
-            } else {
-                text(change.existingName(), "constraintName", problems);
-                if (existing != null && knownName(change.existingName()) && !contains(existing.constraints().stream()
-                    .map(Constraint::name).filter(java.util.Objects::nonNull).toList(), change.existingName())) {
-                    add(problems, "not_found", "constraintName", "Ограничение не найдено");
-                }
-            }
-        } else if (edit instanceof IndexEdit change) {
-            if (change.kind() == ChangeKind.CREATE_INDEX) {
-                text(change.tableName(), "index.table", problems);
-                if (change.index() == null) {
-                    add(problems, "required", "index", "Укажите индекс");
-                } else {
-                    text(change.index().name(), "index.name", problems);
-                    if (!knownName(change.index().terms())) {
-                        add(problems, "index_term", "index.terms", "Укажите столбцы или выражения");
-                    }
-                }
-            }
-        } else if (edit instanceof ViewEdit change) {
-            if (change.kind() != ChangeKind.DROP_VIEW) {
-                if (change.view() == null) {
-                    add(problems, "required", "view", "Укажите представление");
-                } else {
-                    text(change.view().name(), "view.name", problems);
-                    text(change.view().query(), "view.query", problems);
-                    checkNames(change.view().columns(), "view.columns", problems);
-                }
+    public List<FormProblem> createTable(Table table) {
+        List<FormProblem> problems = new ArrayList<>();
+        table(table, problems);
+        return problems;
+    }
+
+    public List<FormProblem> addColumn(Column column, Table existing) {
+        List<FormProblem> problems = new ArrayList<>();
+        column(column, "column", problems);
+        checkDuplicateColumn(existing, null, column, problems);
+        return problems;
+    }
+
+    public List<FormProblem> alterColumn(String existingName, Column column, Table existing) {
+        var problems = dropColumn(existingName, existing);
+        column(column, "column", problems);
+        checkDuplicateColumn(existing, existingName, column, problems);
+        return problems;
+    }
+
+    public List<FormProblem> dropColumn(String name, Table existing) {
+        List<FormProblem> problems = new ArrayList<>();
+        text(name, "originalName", problems);
+        if (existing != null && knownName(name) && !contains(names(existing), name)) {
+            add(problems, "unknown_column", "originalName", "Столбец не найден");
+        }
+        return problems;
+    }
+
+    public List<FormProblem> createIndex(String tableName, Index index) {
+        List<FormProblem> problems = new ArrayList<>();
+        text(tableName, "index.table", problems);
+        if (index == null) {
+            add(problems, "required", "index", "Укажите индекс");
+        } else {
+            text(index.name(), "index.name", problems);
+            if (!knownName(index.terms())) {
+                add(problems, "index_term", "index.terms", "Укажите столбцы или выражения");
             }
         }
         return problems;
     }
 
-    private boolean duplicateColumn(Table existing, ColumnEdit edit) {
-        return names(existing).stream().anyMatch(name -> sameIdentifier.test(name, edit.column().name())
-            && (edit.kind() == ChangeKind.ADD_COLUMN || !knownName(edit.existingName())
-                || !sameIdentifier.test(name, edit.existingName())));
+    public List<FormProblem> view(View view) {
+        List<FormProblem> problems = new ArrayList<>();
+        if (view == null) {
+            add(problems, "required", "view", "Укажите представление");
+        } else {
+            text(view.name(), "view.name", problems);
+            text(view.query(), "view.query", problems);
+            checkNames(view.columns(), "view.columns", problems);
+        }
+        return problems;
+    }
+
+    private void checkDuplicateColumn(Table existing, String originalName, Column column, List<FormProblem> problems) {
+        if (existing != null && column != null && names(existing).stream().anyMatch(name ->
+            sameIdentifier.test(name, column.name())
+                && (!knownName(originalName) || !sameIdentifier.test(name, originalName)))) {
+            add(problems, "duplicate", "column.name", "Столбец уже существует");
+        }
     }
 
     private void table(Table table, List<FormProblem> problems) {
