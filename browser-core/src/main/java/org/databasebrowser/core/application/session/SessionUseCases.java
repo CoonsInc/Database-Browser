@@ -10,11 +10,11 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 import org.databasebrowser.core.application.schema.SchemaService;
 import org.databasebrowser.core.application.sql.SqlService;
+import org.databasebrowser.core.domain.connections.Capabilities;
+import org.databasebrowser.core.domain.connections.DatabaseInfo;
 import org.databasebrowser.core.domain.error.CoreException;
 import org.databasebrowser.core.domain.error.ErrorCode;
 import org.databasebrowser.core.port.AdapterProvider;
-import org.databasebrowser.core.port.Capabilities;
-import org.databasebrowser.core.port.DatabaseInfo;
 import org.databasebrowser.core.port.TextFilePort;
 
 public final class SessionUseCases implements AutoCloseable {
@@ -49,7 +49,8 @@ public final class SessionUseCases implements AutoCloseable {
     }
 
     public String description() {
-        return work(provider::description);
+        var info = databaseInfo();
+        return info.version().isBlank() ? info.product() : info.product() + " " + info.version();
     }
 
     public boolean checkConnection() {

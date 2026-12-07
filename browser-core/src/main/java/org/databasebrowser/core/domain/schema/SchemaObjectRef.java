@@ -1,4 +1,4 @@
-package org.databasebrowser.core.port.schema;
+package org.databasebrowser.core.domain.schema;
 
 import java.util.UUID;
 

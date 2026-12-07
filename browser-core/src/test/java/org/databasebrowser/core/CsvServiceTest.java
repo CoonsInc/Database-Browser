@@ -11,16 +11,15 @@ import java.util.function.BooleanSupplier;
 import org.databasebrowser.core.application.CsvService;
 import org.databasebrowser.core.domain.error.CoreException;
 import org.databasebrowser.core.domain.error.ErrorCode;
+import org.databasebrowser.core.domain.export.CsvOptions;
 import org.databasebrowser.core.domain.sql.Row;
 import org.databasebrowser.core.domain.sql.SqlBatch;
-import org.databasebrowser.core.port.CsvOptions;
-import org.databasebrowser.core.port.RowScope;
-import org.databasebrowser.core.port.RowSource;
+import org.databasebrowser.core.domain.sql.SqlCursor;
 import org.junit.jupiter.api.Test;
 
 class CsvServiceTest {
     private static final Path FILE = Path.of("result.csv");
-    private static final CsvOptions FULL = new CsvOptions(RowScope.FULL_SOURCE, false, ';',
+    private static final CsvOptions FULL = new CsvOptions(false, ';',
         StandardCharsets.UTF_8, "", true, 80_000);
 
     @Test
@@ -45,13 +44,14 @@ class CsvServiceTest {
     }
 
     @Test
-    void rejectsWrongScopeAndReleasesTheSource() {
+    void rejectsInvalidFormatAndReleasesTheCursor() {
         var requests = new ArrayList<Integer>();
         var closes = new AtomicInteger();
-        var csv = new CsvService((target, source, options, cancelled) -> fail("Wrong scope reached the file port"));
+        var csv = new CsvService((target, source, options, cancelled) -> fail("Invalid format reached the file port"));
+        var invalid = new CsvOptions(true, '"', StandardCharsets.UTF_8, "NULL", false, 1);
 
         assertEquals(ErrorCode.INVALID_INPUT, assertThrows(CoreException.class,
-            () -> csv.export(FILE, source(requests, closes), CsvOptions.selectedBatch(), () -> false)).code());
+            () -> csv.export(FILE, source(requests, closes), invalid, () -> false)).code());
         assertTrue(requests.isEmpty());
         assertEquals(1, closes.get());
     }
@@ -73,13 +73,8 @@ class CsvServiceTest {
         assertEquals(2, closes.get());
     }
 
-    private static RowSource source(List<Integer> requests, AtomicInteger closes) {
-        return new RowSource() {
-            @Override
-            public RowScope scope() {
-                return RowScope.FULL_SOURCE;
-            }
-
+    private static SqlCursor source(List<Integer> requests, AtomicInteger closes) {
+        return new SqlCursor() {
             @Override
             public List<String> columns() {
                 return List.of("value");

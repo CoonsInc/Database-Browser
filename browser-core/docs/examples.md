@@ -30,3 +30,7 @@ try (var browser = new BrowserSessions(adapters, new LocalTextFiles());
 Следующую порцию можно получить через `fetchRows(resultId, size, cancelled)`.
 Вызов `cancel(operation)` из другого потока останавливает выполнение или текущую догрузку.
 Для `explain` резервируется отдельный идентификатор операции.
+
+Чтобы выгрузить непрочитанные строки, передайте
+`sql.remainingRows(resultId)` в `csv.export(path, cursor, CsvOptions.defaults(), cancelled)`.
+В этом вызове `CsvService` берёт на себя закрытие курсора.

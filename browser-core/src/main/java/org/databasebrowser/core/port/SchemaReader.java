@@ -2,7 +2,7 @@ package org.databasebrowser.core.port;
 
 import java.util.List;
 import org.databasebrowser.core.domain.Database;
-import org.databasebrowser.core.port.schema.SchemaObjectRef;
+import org.databasebrowser.core.domain.schema.SchemaObjectRef;
 import org.jspecify.annotations.Nullable;
 
 public interface SchemaReader {
@@ -12,6 +12,7 @@ public interface SchemaReader {
         return read().schemas().get(0).name();
     }
 
+    /** Возвращает значение для сравнения ревизий схемы и данных. */
     default Object revision() {
         return 0;
     }

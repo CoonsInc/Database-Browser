@@ -19,9 +19,9 @@ import org.databasebrowser.core.domain.error.CoreException;
 import org.databasebrowser.core.domain.error.ErrorCode;
 import org.databasebrowser.core.domain.sql.PlanNode;
 import org.databasebrowser.core.domain.sql.SqlBatch;
+import org.databasebrowser.core.domain.sql.SqlCursor;
+import org.databasebrowser.core.domain.sql.SqlOptions;
 import org.databasebrowser.core.port.QueryPlanReader;
-import org.databasebrowser.core.port.RowScope;
-import org.databasebrowser.core.port.RowSource;
 import org.databasebrowser.core.port.SqlExecutor;
 import org.jspecify.annotations.Nullable;
 
@@ -116,16 +116,12 @@ public final class SqlService {
         });
     }
 
-    public RowSource remainingRows(UUID id) {
+    /** Передаёт исключительное право чтения оставшихся строк владельцу курсора. */
+    public SqlCursor remainingRows(UUID id) {
         return session.work(() -> {
             var state = readable(id, false);
             state.transferred = true;
-            return new RowSource() {
-                @Override
-                public RowScope scope() {
-                    return RowScope.REMAINING;
-                }
-
+            return new SqlCursor() {
                 @Override
                 public List<String> columns() {
                     return state.columns;

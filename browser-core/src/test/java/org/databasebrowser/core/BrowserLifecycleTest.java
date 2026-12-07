@@ -10,14 +10,13 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
-import org.databasebrowser.core.application.sql.SqlOptions;
 import org.databasebrowser.core.domain.connections.ConnectionValue;
 import org.databasebrowser.core.domain.error.CoreException;
 import org.databasebrowser.core.domain.error.ErrorCode;
 import org.databasebrowser.core.domain.sql.Row;
 import org.databasebrowser.core.domain.sql.SqlBatch;
-import org.databasebrowser.core.port.RowScope;
-import org.databasebrowser.core.port.RowSource;
+import org.databasebrowser.core.domain.sql.SqlCursor;
+import org.databasebrowser.core.domain.sql.SqlOptions;
 import org.junit.jupiter.api.Test;
 
 class BrowserLifecycleTest {
@@ -43,13 +42,8 @@ class BrowserLifecycleTest {
         var adapter = new TestAdapter();
         var entered = new CountDownLatch(1);
         var closes = new AtomicInteger();
-        adapter.executor = (sql, timeout, atomic, stop, parameters) -> TestAdapter.cursor(new RowSource() {
+        adapter.executor = (sql, timeout, atomic, stop, parameters) -> new SqlCursor() {
             private boolean first = true;
-
-            @Override
-            public RowScope scope() {
-                return RowScope.REMAINING;
-            }
 
             @Override
             public List<String> columns() {
@@ -73,7 +67,7 @@ class BrowserLifecycleTest {
                     throw new CoreException(ErrorCode.SQL, "close failed");
                 }
             }
-        });
+        };
 
         var worker = Executors.newSingleThreadExecutor();
         try (var browser = TestAdapter.browser(values -> adapter);

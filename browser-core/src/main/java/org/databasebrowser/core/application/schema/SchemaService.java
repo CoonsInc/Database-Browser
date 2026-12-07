@@ -21,9 +21,14 @@ import org.databasebrowser.core.domain.Table;
 import org.databasebrowser.core.domain.constraints.ConstraintKind;
 import org.databasebrowser.core.domain.error.CoreException;
 import org.databasebrowser.core.domain.error.ErrorCode;
+import org.databasebrowser.core.domain.schema.ObjectKind;
+import org.databasebrowser.core.domain.schema.SchemaObjectRef;
+import org.databasebrowser.core.domain.schema.change.ChangeKind;
+import org.databasebrowser.core.domain.schema.change.IndexEdit;
+import org.databasebrowser.core.domain.schema.change.SchemaEdit;
+import org.databasebrowser.core.domain.schema.change.TableEdit;
 import org.databasebrowser.core.port.AdapterProvider;
 import org.databasebrowser.core.port.TextFilePort;
-import org.databasebrowser.core.port.schema.*;
 
 public final class SchemaService {
     private final SessionUseCases session;
@@ -107,17 +112,18 @@ public final class SchemaService {
             }
         }
 
-        var prepared = adapter.schemaChange().prepare(edit);
+        var changes = adapter.schemaChange();
+        var plan = changes.prepare(edit);
         if (!Objects.equals(revision, reader.revision())) {
             throw new CoreException(ErrorCode.CONFLICT, "База изменилась во время подготовки плана");
         }
         Optional<UUID> id = Optional.empty();
-        if (prepared.apply() != null) {
+        if (!plan.blocked()) {
             UUID key = session.newId();
-            plans.put(key, prepared.apply());
+            plans.put(key, () -> changes.apply(plan, revision));
             id = Optional.of(key);
         }
-        return new Preparation(id, prepared.preview(), List.of());
+        return new Preparation(id, plan, List.of());
     }
 
     private void checkTarget(SchemaEdit edit, Database snapshot, SchemaCatalog catalog) {

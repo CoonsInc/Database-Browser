@@ -12,7 +12,13 @@ import org.databasebrowser.core.domain.columns.GeneratedValue;
 import org.databasebrowser.core.domain.constraints.ColumnsDetail;
 import org.databasebrowser.core.domain.constraints.ExpressionDetail;
 import org.databasebrowser.core.domain.constraints.ReferenceDetail;
-import org.databasebrowser.core.port.schema.*;
+import org.databasebrowser.core.domain.schema.change.ChangeKind;
+import org.databasebrowser.core.domain.schema.change.ColumnEdit;
+import org.databasebrowser.core.domain.schema.change.ConstraintEdit;
+import org.databasebrowser.core.domain.schema.change.IndexEdit;
+import org.databasebrowser.core.domain.schema.change.SchemaEdit;
+import org.databasebrowser.core.domain.schema.change.TableEdit;
+import org.databasebrowser.core.domain.schema.change.ViewEdit;
 
 public final class ChangeValidator {
     private final BiPredicate<String, String> sameIdentifier;

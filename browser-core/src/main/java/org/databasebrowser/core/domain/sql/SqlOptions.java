@@ -1,4 +1,4 @@
-package org.databasebrowser.core.application.sql;
+package org.databasebrowser.core.domain.sql;
 
 import java.time.Duration;
 

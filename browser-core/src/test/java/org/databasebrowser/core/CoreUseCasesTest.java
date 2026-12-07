@@ -4,7 +4,6 @@ import static org.databasebrowser.core.TestAdapter.RUN;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.List;
-import org.databasebrowser.core.application.sql.SqlOptions;
 import org.databasebrowser.core.domain.ChangePlan;
 import org.databasebrowser.core.domain.Column;
 import org.databasebrowser.core.domain.DataType;
@@ -12,20 +11,22 @@ import org.databasebrowser.core.domain.Database;
 import org.databasebrowser.core.domain.DdlOperation;
 import org.databasebrowser.core.domain.Schema;
 import org.databasebrowser.core.domain.Table;
+import org.databasebrowser.core.domain.connections.Capabilities;
 import org.databasebrowser.core.domain.constraints.ConstraintKind;
 import org.databasebrowser.core.domain.error.CoreException;
 import org.databasebrowser.core.domain.error.ErrorCode;
-import org.databasebrowser.core.port.Capabilities;
+import org.databasebrowser.core.domain.schema.change.ChangeKind;
+import org.databasebrowser.core.domain.schema.change.SchemaEdit;
+import org.databasebrowser.core.domain.sql.SqlOptions;
 import org.databasebrowser.core.port.SchemaChange;
 import org.databasebrowser.core.port.SchemaReader;
-import org.databasebrowser.core.port.schema.ChangeKind;
-import org.databasebrowser.core.port.schema.PreparedChange;
-import org.databasebrowser.core.port.schema.SchemaEdit;
 import org.junit.jupiter.api.Test;
 
 class CoreUseCasesTest {
     @Test
-    void neverReappliesAfterUnknownOutcome() {
+    void appliesTheShownPlanAndRevisionOnlyOnceEvenAfterUnknownOutcome() {
+        var preview = new ChangePlan(List.of(new DdlOperation("CREATE TABLE t(x)", List.of(), List.of())));
+        var revision = new Object();
         var adapter = new TestAdapter() {
             @Override
             public Capabilities capabilities() {
@@ -34,7 +35,17 @@ class CoreUseCasesTest {
 
             @Override
             public SchemaReader schema() {
-                return () -> new Database(List.of(new Schema("main", List.of(), List.of(), List.of())));
+                return new SchemaReader() {
+                    @Override
+                    public Database read() {
+                        return new Database(List.of(new Schema("main", List.of(), List.of(), List.of())));
+                    }
+
+                    @Override
+                    public Object revision() {
+                        return revision;
+                    }
+                };
             }
 
             @Override
@@ -51,11 +62,15 @@ class CoreUseCasesTest {
                     }
 
                     @Override
-                    public PreparedChange prepare(SchemaEdit edit) {
-                        var preview = new ChangePlan(List.of(new DdlOperation("CREATE TABLE t(x)", List.of(), List.of())));
-                        return new PreparedChange(preview, () -> {
-                            throw new CoreException(ErrorCode.OUTCOME_UNKNOWN, "commit status unknown");
-                        });
+                    public ChangePlan prepare(SchemaEdit edit) {
+                        return preview;
+                    }
+
+                    @Override
+                    public void apply(ChangePlan plan, Object expectedRevision) {
+                        assertSame(preview, plan);
+                        assertSame(revision, expectedRevision);
+                        throw new CoreException(ErrorCode.OUTCOME_UNKNOWN, "commit status unknown");
                     }
                 };
             }
@@ -66,7 +81,9 @@ class CoreUseCasesTest {
             var schema = session.schema();
             var table = new Table("t", List.of(new Column("x", () -> "", true, null)),
                 List.of(), List.of(), List.of(), null);
-            var id = schema.prepareCreateTable(table).planId().orElseThrow();
+            var preparation = schema.prepareCreateTable(table);
+            assertSame(preview, preparation.preview());
+            var id = preparation.planId().orElseThrow();
             assertEquals(ErrorCode.OUTCOME_UNKNOWN,
                 assertThrows(CoreException.class, () -> schema.applyChange(id)).code());
             assertEquals(ErrorCode.ALREADY_APPLIED,

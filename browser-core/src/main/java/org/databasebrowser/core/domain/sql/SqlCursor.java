@@ -7,7 +7,9 @@ import java.util.function.BooleanSupplier;
 public interface SqlCursor extends AutoCloseable {
     List<String> columns();
 
-    OptionalLong rowsAffected();
+    default OptionalLong rowsAffected() {
+        return OptionalLong.empty();
+    }
 
     SqlBatch fetch(int size, BooleanSupplier cancelled);
 

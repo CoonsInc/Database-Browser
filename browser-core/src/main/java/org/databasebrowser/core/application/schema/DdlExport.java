@@ -11,9 +11,9 @@ import org.databasebrowser.core.domain.Schema;
 import org.databasebrowser.core.domain.Table;
 import org.databasebrowser.core.domain.Trigger;
 import org.databasebrowser.core.domain.View;
+import org.databasebrowser.core.domain.schema.ObjectKind;
+import org.databasebrowser.core.domain.schema.SchemaObjectRef;
 import org.databasebrowser.core.port.DdlExporter;
-import org.databasebrowser.core.port.schema.ObjectKind;
-import org.databasebrowser.core.port.schema.SchemaObjectRef;
 
 final class DdlExport {
     private DdlExport() {}

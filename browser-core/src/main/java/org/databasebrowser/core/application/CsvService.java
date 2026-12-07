@@ -8,12 +8,11 @@ import java.util.Objects;
 import java.util.function.BooleanSupplier;
 import org.databasebrowser.core.domain.error.CoreException;
 import org.databasebrowser.core.domain.error.ErrorCode;
+import org.databasebrowser.core.domain.export.CsvOptions;
 import org.databasebrowser.core.domain.sql.Row;
 import org.databasebrowser.core.domain.sql.SqlBatch;
+import org.databasebrowser.core.domain.sql.SqlCursor;
 import org.databasebrowser.core.port.CsvExportPort;
-import org.databasebrowser.core.port.CsvOptions;
-import org.databasebrowser.core.port.RowScope;
-import org.databasebrowser.core.port.RowSource;
 
 public final class CsvService {
     private final CsvExportPort files;
@@ -23,32 +22,26 @@ public final class CsvService {
     }
 
     public long exportSelectedBatch(Path target, List<String> columns, SqlBatch batch, BooleanSupplier cancelled) {
-        return export(target, selectedBatch(columns, batch), CsvOptions.selectedBatch(), cancelled);
+        return export(target, selectedBatch(columns, batch), CsvOptions.defaults(), cancelled);
     }
 
-    public long export(Path target, RowSource source, CsvOptions options, BooleanSupplier cancelled) {
+    public long export(Path target, SqlCursor source, CsvOptions options, BooleanSupplier cancelled) {
         try (var rows = new CsvRows(source)) {
-            if (target == null || options == null || options.scope() == null || options.scope() != rows.scope()
-                || options.charset() == null || options.nullText() == null || options.batchSize() < 1
-                || options.delimiter() == '"' || options.delimiter() == '\r' || options.delimiter() == '\n'
-                || options.delimiter() == '\0') {
-                throw new CoreException(ErrorCode.INVALID_INPUT, "Недопустимая область или параметры CSV");
+            if (target == null || options == null || options.charset() == null || options.nullText() == null
+                || options.batchSize() < 1 || options.delimiter() == '"' || options.delimiter() == '\r'
+                || options.delimiter() == '\n' || options.delimiter() == '\0') {
+                throw new CoreException(ErrorCode.INVALID_INPUT, "Недопустимые параметры CSV");
             }
 
             return call(() -> files.export(target, rows, options, cancelled));
         }
     }
 
-    public static RowSource selectedBatch(List<String> columns, SqlBatch batch) {
+    public static SqlCursor selectedBatch(List<String> columns, SqlBatch batch) {
         var headers = List.copyOf(columns);
         var rows = batch.rows();
-        return new RowSource() {
+        return new SqlCursor() {
             private int offset;
-
-            @Override
-            public RowScope scope() {
-                return RowScope.SELECTED_BATCH;
-            }
 
             @Override
             public List<String> columns() {

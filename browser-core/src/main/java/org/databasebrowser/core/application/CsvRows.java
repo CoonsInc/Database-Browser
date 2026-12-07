@@ -9,23 +9,17 @@ import java.util.function.BooleanSupplier;
 import org.databasebrowser.core.domain.error.CoreException;
 import org.databasebrowser.core.domain.error.ErrorCode;
 import org.databasebrowser.core.domain.sql.SqlBatch;
-import org.databasebrowser.core.port.RowScope;
-import org.databasebrowser.core.port.RowSource;
+import org.databasebrowser.core.domain.sql.SqlCursor;
 
-final class CsvRows implements RowSource {
+final class CsvRows implements SqlCursor {
     private static final int MAX_BATCH = 10_000;
 
-    private final RowSource source;
+    private final SqlCursor source;
     private List<String> columns;
     private boolean closed;
 
-    CsvRows(RowSource source) {
+    CsvRows(SqlCursor source) {
         this.source = Objects.requireNonNull(source);
-    }
-
-    @Override
-    public RowScope scope() {
-        return call(source::scope);
     }
 
     @Override

@@ -2,14 +2,13 @@ package org.databasebrowser.core;
 
 import java.util.List;
 import java.util.Map;
-import java.util.OptionalLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import org.databasebrowser.core.application.session.BrowserSessions;
 import org.databasebrowser.core.domain.Database;
 import org.databasebrowser.core.domain.connections.ConnectionParam;
 import org.databasebrowser.core.domain.connections.ConnectionValue;
-import org.databasebrowser.core.domain.sql.SqlCursor;
+import org.databasebrowser.core.domain.connections.DatabaseInfo;
 import org.databasebrowser.core.port.AdapterFactory;
 import org.databasebrowser.core.port.AdapterProvider;
 import org.databasebrowser.core.port.DdlExporter;
@@ -39,8 +38,8 @@ class TestAdapter implements AdapterProvider {
     }
 
     @Override
-    public String description() {
-        return "Test database";
+    public DatabaseInfo databaseInfo() {
+        return new DatabaseInfo("Test database", "", false);
     }
 
     @Override
@@ -71,29 +70,5 @@ class TestAdapter implements AdapterProvider {
     @Override
     public void close() {
         disconnect.run();
-    }
-
-    static SqlCursor cursor(org.databasebrowser.core.port.RowSource rows) {
-        return new SqlCursor() {
-            @Override
-            public List<String> columns() {
-                return rows.columns();
-            }
-
-            @Override
-            public OptionalLong rowsAffected() {
-                return OptionalLong.empty();
-            }
-
-            @Override
-            public org.databasebrowser.core.domain.sql.SqlBatch fetch(int size, BooleanSupplier cancelled) {
-                return rows.fetch(size, cancelled);
-            }
-
-            @Override
-            public void close() {
-                rows.close();
-            }
-        };
     }
 }

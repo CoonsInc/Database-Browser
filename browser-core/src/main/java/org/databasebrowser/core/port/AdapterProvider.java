@@ -1,17 +1,15 @@
 package org.databasebrowser.core.port;
 
 import java.util.Set;
+import org.databasebrowser.core.domain.connections.Capabilities;
+import org.databasebrowser.core.domain.connections.DatabaseInfo;
 
 public interface AdapterProvider extends AutoCloseable {
-    String description();
-
     default boolean checkConnection() {
         return true;
     }
 
-    default DatabaseInfo databaseInfo() {
-        return new DatabaseInfo(description(), "", false);
-    }
+    DatabaseInfo databaseInfo();
 
     default Capabilities capabilities() {
         return new Capabilities(Set.of(), true, false, false);

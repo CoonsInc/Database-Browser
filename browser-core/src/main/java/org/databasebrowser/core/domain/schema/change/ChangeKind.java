@@ -1,4 +1,4 @@
-package org.databasebrowser.core.port.schema;
+package org.databasebrowser.core.domain.schema.change;
 
 public enum ChangeKind {
     CREATE_TABLE, DROP_TABLE, ADD_COLUMN, ALTER_COLUMN, DROP_COLUMN,

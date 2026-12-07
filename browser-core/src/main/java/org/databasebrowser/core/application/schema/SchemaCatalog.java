@@ -12,9 +12,9 @@ import org.databasebrowser.core.domain.Trigger;
 import org.databasebrowser.core.domain.constraints.ReferenceDetail;
 import org.databasebrowser.core.domain.error.CoreException;
 import org.databasebrowser.core.domain.error.ErrorCode;
+import org.databasebrowser.core.domain.schema.ObjectKind;
+import org.databasebrowser.core.domain.schema.SchemaObjectRef;
 import org.databasebrowser.core.port.SchemaReader;
-import org.databasebrowser.core.port.schema.ObjectKind;
-import org.databasebrowser.core.port.schema.SchemaObjectRef;
 
 final class SchemaCatalog {
     private final UUID sessionId;
