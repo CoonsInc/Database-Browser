@@ -46,7 +46,6 @@ public final class DdlExport {
         }
 
         Database filtered = filter(snapshot, selected);
-        warnings.addAll(exporter.warnings(filtered));
         return new DdlPreview(exporter.export(filtered), List.copyOf(warnings), warnings.isEmpty());
     }
 
