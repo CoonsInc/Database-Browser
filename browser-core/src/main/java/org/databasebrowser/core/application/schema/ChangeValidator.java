@@ -40,12 +40,43 @@ public final class ChangeValidator {
         validateNewColumn(column, requireTable(requireSchema(snapshot, schema), table));
     }
 
+    public void validateAlterColumn(Database snapshot, String schema, String table, String columnName, Column updated) {
+        var original = requireColumn(columnName, requireTable(requireSchema(snapshot, schema), table));
+        validateColumn(updated, "column");
+        if (!original.name().equals(updated.name())) {
+            throw createInvalidFieldException("column.name", "Для смены имени используйте переименование столбца");
+        }
+    }
+
     public void validateRenameColumn(Database snapshot, String schema, String table, String oldName, String newName) {
         validateColumnRename(oldName, newName, requireTable(requireSchema(snapshot, schema), table));
     }
 
     public void validateDropColumn(Database snapshot, String schema, String table, String column) {
-        validateExistingColumn(column, requireTable(requireSchema(snapshot, schema), table));
+        requireColumn(column, requireTable(requireSchema(snapshot, schema), table));
+    }
+
+    public void validateAddConstraint(Database snapshot, String schema, String table, Constraint constraint) {
+        var existing = requireTable(requireSchema(snapshot, schema), table);
+        validateConstraint(constraint, listColumnNames(existing), "constraint");
+        String name = constraint.name();
+        if (name != null && existing.constraints().stream().map(Constraint::name)
+            .anyMatch(existingName -> existingName != null && sameIdentifier.test(existingName, name))) {
+            throw createInvalidFieldException("constraint.name", "Имя ограничения уже используется");
+        }
+    }
+
+    public void validateDropConstraint(Database snapshot, String schema, Table table, int constraintIndex) {
+        if (table == null) {
+            throw createInvalidFieldException("target.name", "Укажите таблицу");
+        }
+        var existing = requireTable(requireSchema(snapshot, schema), table.name());
+        if (existing != table) {
+            throw new ConflictException("Снимок схемы устарел. Выберите ограничение заново");
+        }
+        if (constraintIndex < 0 || constraintIndex >= existing.constraints().size()) {
+            throw createInvalidFieldException("constraint", "Ограничение не найдено");
+        }
     }
 
     public void validateCreateIndex(Database snapshot, String schema, String table, Index index) {
@@ -120,16 +151,15 @@ public final class ChangeValidator {
     }
 
     private void validateColumnRename(String oldName, String newName, Table existing) {
-        validateExistingColumn(oldName, existing);
+        requireColumn(oldName, existing);
         validateText(newName, "column.name");
         checkDuplicateColumn(existing, oldName, newName);
     }
 
-    private void validateExistingColumn(String name, Table existing) {
+    private Column requireColumn(String name, Table existing) {
         validateText(name, "originalName");
-        if (existing != null && isValidName(name) && !contains(listColumnNames(existing), name)) {
-            throw createInvalidFieldException("originalName", "Столбец не найден");
-        }
+        return existing.columns().stream().filter(column -> sameIdentifier.test(column.name(), name))
+            .findFirst().orElseThrow(() -> createInvalidFieldException("originalName", "Столбец не найден"));
     }
 
     private void validateIndexDefinition(String tableName, Index index) {

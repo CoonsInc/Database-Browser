@@ -7,6 +7,7 @@ import org.databasebrowser.core.application.schema.ChangeValidator;
 import org.databasebrowser.core.application.schema.Dependencies;
 import org.databasebrowser.core.application.schema.SchemaCatalog;
 import org.databasebrowser.core.domain.Column;
+import org.databasebrowser.core.domain.Constraint;
 import org.databasebrowser.core.domain.Database;
 import org.databasebrowser.core.domain.Index;
 import org.databasebrowser.core.domain.SchemaChangeDraft;
@@ -134,6 +135,14 @@ public final class SchemaService {
         }
     }
 
+    public SchemaChangeDraft prepareAlterColumn(String schema, String table, String columnName, Column updated) {
+        synchronized (connection) {
+            var current = readSnapshotForChange();
+            createValidator().validateAlterColumn(current, schema, table, columnName, updated);
+            return verifyDraft(adapter.schemaChange().prepareAlterColumn(schema, table, columnName, updated));
+        }
+    }
+
     public SchemaChangeDraft prepareRenameColumn(String schema, String table, String oldName, String newName) {
         synchronized (connection) {
             var current = readSnapshotForChange();
@@ -147,6 +156,23 @@ public final class SchemaService {
             var current = readSnapshotForChange();
             createValidator().validateDropColumn(current, schema, table, name);
             return verifyDraft(adapter.schemaChange().prepareDropColumn(schema, table, name));
+        }
+    }
+
+    public SchemaChangeDraft prepareAddConstraint(String schema, String table, Constraint constraint) {
+        synchronized (connection) {
+            var current = readSnapshotForChange();
+            createValidator().validateAddConstraint(current, schema, table, constraint);
+            return verifyDraft(adapter.schemaChange().prepareAddConstraint(schema, table, constraint));
+        }
+    }
+
+    /** Таблица должна быть взята из текущего снимка, полученного через readSchema или refreshSchema. */
+    public SchemaChangeDraft prepareDropConstraint(String schema, Table table, int constraintIndex) {
+        synchronized (connection) {
+            var current = readSnapshotForChange();
+            createValidator().validateDropConstraint(current, schema, table, constraintIndex);
+            return verifyDraft(adapter.schemaChange().prepareDropConstraint(schema, table, constraintIndex));
         }
     }
 
