@@ -23,21 +23,23 @@ public final class SqlService {
         this.cursors = cursors;
     }
 
+    public SqlCursorService cursors() {
+        return cursors;
+    }
+
     public SqlCursor execute(String sql, Duration timeout,
         @Nullable Object... parameters) {
         validate(sql, timeout);
         synchronized (connection) {
-            connection.startSql();
+            connection.checkOpen();
             try {
                 checkInterrupted();
                 cursors.close();
-                return cursors.open(adapter.sql().query(sql, timeout, copy(parameters)));
+                return cursors.own(adapter.sql().query(sql, timeout, parameters));
             } catch (CoreException error) {
                 throw error;
             } catch (RuntimeException error) {
                 throw new AdapterFailureException("Внутренняя ошибка адаптера");
-            } finally {
-                connection.finishSql();
             }
         }
     }
@@ -46,16 +48,14 @@ public final class SqlService {
         @Nullable Object... parameters) {
         validate(sql, timeout);
         synchronized (connection) {
-            connection.startSql();
+            connection.checkOpen();
             try {
                 checkInterrupted();
-                return List.copyOf(adapter.queryPlans().explain(sql, timeout, analyze, copy(parameters)));
+                return List.copyOf(adapter.queryPlans().explain(sql, timeout, analyze, parameters));
             } catch (CoreException error) {
                 throw error;
             } catch (RuntimeException error) {
                 throw new AdapterFailureException("Внутренняя ошибка адаптера");
-            } finally {
-                connection.finishSql();
             }
         }
     }
@@ -70,15 +70,5 @@ public final class SqlService {
         if (Thread.currentThread().isInterrupted()) {
             throw new OperationCancelledException("Операция отменена");
         }
-    }
-
-    private static Object[] copy(Object[] parameters) {
-        var copy = parameters.clone();
-        for (int i = 0; i < copy.length; i++) {
-            if (copy[i] instanceof byte[] bytes) {
-                copy[i] = bytes.clone();
-            }
-        }
-        return copy;
     }
 }

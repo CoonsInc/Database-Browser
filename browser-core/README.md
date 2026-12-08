@@ -30,7 +30,7 @@
 ## Схема и экспорт
 
 `SchemaService` в `application.services` читает дерево, определения объектов и связи.
-Списки вариантов диалекта для форм он получает через порт `Vocabluary`.
+`VocabularyService` получает варианты диалекта для форм через порт `Vocabulary`.
 Методы `prepareCreateTable`, `prepareAddColumn`, `prepareReplaceView` и другие готовят
 предпросмотр или сообщают об ошибке поля через исключение. `SchemaChangeDraft` содержит
 DDL, предупреждения, ошибки и ревизию. `applyChange(draft)` передаёт показанный черновик

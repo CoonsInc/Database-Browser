@@ -53,6 +53,6 @@ public interface SchemaChange {
         return new UnsupportedFeatureException("Адаптер не поддерживает это изменение");
     }
 
-    /** Применяет план после проверки ревизии {@link SchemaReader#revision()} под защитой движка. */
+    /** Применяет план после проверки ревизии {@link SchemaReader#getDatabaseVersion()} под защитой движка. */
     void apply(SchemaChangeDraft draft);
 }

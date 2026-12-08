@@ -1,10 +1,10 @@
 package org.databasebrowser.core.application;
 
 import java.util.Objects;
-import org.jspecify.annotations.Nullable;
 import org.databasebrowser.core.application.services.SchemaService;
 import org.databasebrowser.core.application.services.SqlCursorService;
 import org.databasebrowser.core.application.services.SqlService;
+import org.databasebrowser.core.application.services.VocabularyService;
 import org.databasebrowser.core.domain.error.SessionClosedException;
 import org.databasebrowser.core.port.AdapterProvider;
 import org.databasebrowser.core.port.TextFilePort;
@@ -16,11 +16,10 @@ public final class DatabaseServices implements AutoCloseable {
     private final SqlService sql;
     private final SqlCursorService cursors;
     private final SchemaService schema;
+    private final VocabularyService vocabulary;
     private volatile boolean closing;
     private volatile boolean closed;
     private boolean providerClosed;
-    private final Object sqlLifecycle = new Object();
-    private @Nullable Thread sqlThread;
 
     public DatabaseServices(String displayName, String adapterName, AdapterProvider provider, TextFilePort textFiles) {
         this.displayName = displayName;
@@ -29,6 +28,7 @@ public final class DatabaseServices implements AutoCloseable {
         cursors = new SqlCursorService(this);
         sql = new SqlService(this, provider, cursors);
         schema = new SchemaService(this, provider, textFiles);
+        vocabulary = new VocabularyService(this, provider);
     }
 
     public String displayName() {
@@ -52,6 +52,15 @@ public final class DatabaseServices implements AutoCloseable {
         return schema;
     }
 
+    public VocabularyService vocabulary() {
+        return vocabulary;
+    }
+
+    public synchronized boolean readOnly() {
+        checkOpen();
+        return provider.readOnly();
+    }
+
     public boolean isClosing() {
         return closing;
     }
@@ -66,28 +75,9 @@ public final class DatabaseServices implements AutoCloseable {
         }
     }
 
-    public void startSql() {
-        synchronized (sqlLifecycle) {
-            checkOpen();
-            sqlThread = Thread.currentThread();
-        }
-    }
-
-    public void finishSql() {
-        synchronized (sqlLifecycle) {
-            sqlThread = null;
-        }
-    }
-
     @Override
     public void close() {
-        // Прерываем чтение перед ожиданием монитора подключения.
-        synchronized (sqlLifecycle) {
-            closing = true;
-            if (sqlThread != null && sqlThread != Thread.currentThread()) {
-                sqlThread.interrupt();
-            }
-        }
+        closing = true;
         synchronized (this) {
             if (closed) {
                 return;

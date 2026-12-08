@@ -3,7 +3,6 @@ package org.databasebrowser.core.application.services;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
-import java.util.function.BooleanSupplier;
 import org.databasebrowser.core.domain.error.AdapterFailureException;
 import org.databasebrowser.core.domain.error.CoreException;
 import org.databasebrowser.core.domain.error.InvalidInputException;
@@ -21,11 +20,11 @@ public final class CsvService {
         this.files = Objects.requireNonNull(files);
     }
 
-    public long exportSelectedBatch(Path target, List<String> columns, SqlBatch batch, BooleanSupplier cancelled) {
-        return export(target, selectedBatch(columns, batch), CsvOptions.defaults(), cancelled);
+    public long exportSelectedBatch(Path target, List<String> columns, SqlBatch batch) {
+        return export(target, selectedBatch(columns, batch), CsvOptions.defaults());
     }
 
-    public long export(Path target, SqlCursor source, CsvOptions options, BooleanSupplier cancelled) {
+    public long export(Path target, SqlCursor source, CsvOptions options) {
         try (var rows = new CsvRows(source)) {
             if (target == null || options == null || options.charset() == null || options.nullText() == null
                 || options.batchSize() < 1 || options.delimiter() == '"' || options.delimiter() == '\r'
@@ -33,7 +32,7 @@ public final class CsvService {
                 throw new InvalidInputException("Недопустимые параметры CSV");
             }
 
-            return files.export(target, rows, options, cancelled);
+            return files.export(target, rows, options);
         } catch (CoreException error) {
             throw error;
         } catch (RuntimeException error) {
@@ -53,7 +52,7 @@ public final class CsvService {
             }
 
             @Override
-            public SqlBatch fetch(int size, BooleanSupplier cancelled) {
+            public SqlBatch fetch(int size) {
                 int end = offset + Math.min(size, rows.size() - offset);
                 List<Row> page = rows.subList(offset, end);
                 offset = end;
@@ -87,8 +86,8 @@ public final class CsvService {
         }
 
         @Override
-        public SqlBatch fetch(int size, BooleanSupplier cancelled) {
-            if (cancelled.getAsBoolean()) {
+        public SqlBatch fetch(int size) {
+            if (Thread.currentThread().isInterrupted()) {
                 throw new OperationCancelledException("Экспорт отменён");
             }
             if (size < 1) {
@@ -99,7 +98,7 @@ public final class CsvService {
             }
 
             int requested = Math.min(size, MAX_BATCH);
-            var batch = source.fetch(requested, cancelled);
+            var batch = source.fetch(requested);
             if (batch == null || batch.rows().size() > requested || batch.rows().isEmpty() && !batch.complete()
                 || batch.rows().stream().anyMatch(row -> row.values().size() != columns().size())) {
                 throw new InvalidInputException("Некорректная порция CSV");

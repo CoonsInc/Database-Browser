@@ -1,6 +1,5 @@
 package org.databasebrowser.core;
 
-import static org.databasebrowser.core.TestAdapter.RUN;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.time.Duration;
@@ -9,9 +8,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.BooleanSupplier;
 import org.databasebrowser.core.domain.error.ConflictException;
 import org.databasebrowser.core.domain.error.ConnectionException;
 import org.databasebrowser.core.domain.error.CoreException;
@@ -55,13 +52,13 @@ class BrowserLifecycleTest {
             }
 
             @Override
-            public SqlBatch fetch(int size, BooleanSupplier cancelled) {
+            public SqlBatch fetch(int size) {
                 if (first) {
                     first = false;
                     return new SqlBatch(List.of(new Row(List.of(1))), false);
                 }
                 entered.countDown();
-                awaitCancellation(cancelled);
+                awaitCancellation();
                 throw new OperationCancelledException("cancelled");
             }
 
@@ -77,17 +74,19 @@ class BrowserLifecycleTest {
         try (var browser = TestAdapter.browser(values -> adapter);
              var session = browser.open("test", "one", List.of())) {
             var service = session.sql();
-            var cancelled = new AtomicBoolean();
-            try (var cursor = service.execute("SELECT 1", Duration.ofSeconds(30))) {
-                assertFalse(cursor.fetch(1, RUN).complete());
-                var fetch = worker.submit(() -> cursor.fetch(1, cancelled::get));
-                await(entered);
-                cancelled.set(true);
-                var failure = assertThrows(ExecutionException.class, () -> fetch.get(5, TimeUnit.SECONDS)).getCause();
-                assertInstanceOf(OperationCancelledException.class, failure);
-                assertEquals(1, failure.getSuppressed().length);
-                cursor.close();
-            }
+            var cursor = service.execute("SELECT 1", Duration.ofSeconds(30));
+            assertFalse(service.cursors().fetch(cursor, 1).complete());
+            var running = new java.util.concurrent.atomic.AtomicReference<Thread>();
+            var fetch = worker.submit(() -> {
+                running.set(Thread.currentThread());
+                return service.cursors().fetch(cursor, 1);
+            });
+            await(entered);
+            running.get().interrupt();
+            var failure = assertThrows(ExecutionException.class, () -> fetch.get(5, TimeUnit.SECONDS)).getCause();
+            assertInstanceOf(OperationCancelledException.class, failure);
+            assertEquals(1, failure.getSuppressed().length);
+            service.cursors().close();
             assertEquals(2, closes.get());
         } finally {
             worker.shutdownNow();
@@ -121,13 +120,13 @@ class BrowserLifecycleTest {
     }
 
     @Test
-    void shutdownCancelsActiveWorkAndRetriesFailedConnectionClose() throws Exception {
+    void retriesFailedConnectionCloseAfterInterruptingWork() throws Exception {
         var adapter = new TestAdapter();
         var running = new CountDownLatch(1);
         var closes = new AtomicInteger();
         adapter.executor = (sql, timeout, parameters) -> {
             running.countDown();
-            awaitCancellation(Thread.currentThread()::isInterrupted);
+            awaitCancellation();
             throw new OperationCancelledException("cancelled");
         };
         adapter.disconnect = () -> {
@@ -139,8 +138,13 @@ class BrowserLifecycleTest {
         var worker = Executors.newSingleThreadExecutor();
         try (var connections = TestAdapter.browser(values -> adapter)) {
             var sql = connections.open("test", "one", List.of()).sql();
-            var query = worker.submit(() -> sql.execute("SELECT 1", Duration.ofSeconds(30)));
+            var active = new java.util.concurrent.atomic.AtomicReference<Thread>();
+            var query = worker.submit(() -> {
+                active.set(Thread.currentThread());
+                return sql.execute("SELECT 1", Duration.ofSeconds(30));
+            });
             await(running);
+            active.get().interrupt();
 
             assertThrows(ConnectionException.class, connections::close);
             assertInstanceOf(OperationCancelledException.class, failure(query));
@@ -167,11 +171,11 @@ class BrowserLifecycleTest {
         }
     }
 
-    private static void awaitCancellation(BooleanSupplier cancelled) {
+    private static void awaitCancellation() {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (!cancelled.getAsBoolean() && System.nanoTime() < deadline) {
+        while (!Thread.currentThread().isInterrupted() && System.nanoTime() < deadline) {
             java.util.concurrent.locks.LockSupport.parkNanos(100_000);
         }
-        assertTrue(cancelled.getAsBoolean());
+        assertTrue(Thread.currentThread().isInterrupted());
     }
 }

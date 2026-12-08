@@ -1,9 +1,8 @@
 package org.databasebrowser.core.domain.constraints;
 
-public interface ConstraintKind {
+public sealed interface ConstraintKind
+    permits ColumnConstraintKind, ExpressionConstraintKind, ReferenceConstraintKind {
     String type();
 
-    default boolean primaryKey() {
-        return false;
-    }
+    ConstraintDetail detail();
 }

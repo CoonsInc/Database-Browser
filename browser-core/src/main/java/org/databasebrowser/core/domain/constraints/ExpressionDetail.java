@@ -1,5 +1,3 @@
 package org.databasebrowser.core.domain.constraints;
 
-public interface ExpressionDetail extends ConstraintDetail {
-    String expression();
-}
+public record ExpressionDetail(String expression) implements ConstraintDetail {}

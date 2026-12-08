@@ -7,7 +7,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.BooleanSupplier;
 import org.databasebrowser.core.application.services.CsvService;
 import org.databasebrowser.core.domain.error.FileAccessException;
 import org.databasebrowser.core.domain.error.InvalidInputException;
@@ -21,7 +20,7 @@ import org.junit.jupiter.api.Test;
 class CsvServiceTest {
     private static final Path FILE = Path.of("result.csv");
     private static final CsvOptions FULL = new CsvOptions(false, ';',
-        StandardCharsets.UTF_8, "", true, 80_000);
+        StandardCharsets.UTF_8, "", 80_000);
 
     @Test
     void streamsBoundedPagesAndClosesBeforePublishing() {
@@ -29,17 +28,17 @@ class CsvServiceTest {
         var closes = new AtomicInteger();
         var rows = source(requests, closes);
 
-        var csv = new CsvService((target, source, options, cancelled) -> {
+        var csv = new CsvService((target, source, options) -> {
             assertEquals(FILE, target);
             assertEquals(FULL, options);
-            assertFalse(source.fetch(options.batchSize(), cancelled).complete());
+            assertFalse(source.fetch(options.batchSize()).complete());
             assertEquals(0, closes.get());
-            assertTrue(source.fetch(options.batchSize(), cancelled).complete());
+            assertTrue(source.fetch(options.batchSize()).complete());
             assertEquals(1, closes.get());
             return 2;
         });
 
-        assertEquals(2, csv.export(FILE, rows, FULL, () -> false));
+        assertEquals(2, csv.export(FILE, rows, FULL));
         assertEquals(List.of(10_000, 10_000), requests);
         assertEquals(1, closes.get());
     }
@@ -48,11 +47,11 @@ class CsvServiceTest {
     void rejectsInvalidFormatAndReleasesTheCursor() {
         var requests = new ArrayList<Integer>();
         var closes = new AtomicInteger();
-        var csv = new CsvService((target, source, options, cancelled) -> fail("Invalid format reached the file port"));
-        var invalid = new CsvOptions(true, '"', StandardCharsets.UTF_8, "NULL", false, 1);
+        var csv = new CsvService((target, source, options) -> fail("Invalid format reached the file port"));
+        var invalid = new CsvOptions(true, '"', StandardCharsets.UTF_8, "NULL", 1);
 
         assertThrows(InvalidInputException.class,
-            () -> csv.export(FILE, source(requests, closes), invalid, () -> false));
+            () -> csv.export(FILE, source(requests, closes), invalid));
         assertTrue(requests.isEmpty());
         assertEquals(1, closes.get());
     }
@@ -61,18 +60,22 @@ class CsvServiceTest {
     void releasesSourceWhenCancelledOrFilePortFails() {
         var requests = new ArrayList<Integer>();
         var closes = new AtomicInteger();
-        var cancelled = new CsvService((target, source, options, stop) -> source.fetch(1, stop).rows().size());
-        assertThrows(OperationCancelledException.class,
-            () ->
-            cancelled.export(FILE, source(requests, closes), FULL, () -> true));
+        var cancelled = new CsvService((target, source, options) -> source.fetch(1).rows().size());
+        Thread.currentThread().interrupt();
+        try {
+            assertThrows(OperationCancelledException.class,
+                () -> cancelled.export(FILE, source(requests, closes), FULL));
+        } finally {
+            Thread.interrupted();
+        }
         assertTrue(requests.isEmpty());
 
-        var diskError = new CsvService((target, source, options, stop) -> {
+        var diskError = new CsvService((target, source, options) -> {
             throw new FileAccessException("write failed");
         });
         assertThrows(FileAccessException.class,
             () ->
-            diskError.export(FILE, source(requests, closes), FULL, () -> false));
+            diskError.export(FILE, source(requests, closes), FULL));
         assertEquals(2, closes.get());
     }
 
@@ -84,7 +87,7 @@ class CsvServiceTest {
             }
 
             @Override
-            public SqlBatch fetch(int size, BooleanSupplier cancelled) {
+            public SqlBatch fetch(int size) {
                 requests.add(size);
                 return new SqlBatch(List.of(new Row(List.of(requests.size()))), requests.size() > 1);
             }

@@ -1,3 +1,3 @@
 package org.databasebrowser.core.domain.constraints;
 
-public interface ConstraintDetail {}
+public sealed interface ConstraintDetail permits ColumnsDetail, ExpressionDetail, ReferenceDetail {}

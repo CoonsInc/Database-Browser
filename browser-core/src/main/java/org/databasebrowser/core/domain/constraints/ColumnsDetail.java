@@ -2,6 +2,8 @@ package org.databasebrowser.core.domain.constraints;
 
 import java.util.List;
 
-public interface ColumnsDetail extends ConstraintDetail {
-    List<String> columns();
+public record ColumnsDetail(List<String> columns) implements ConstraintDetail {
+    public ColumnsDetail {
+        columns = List.copyOf(columns);
+    }
 }

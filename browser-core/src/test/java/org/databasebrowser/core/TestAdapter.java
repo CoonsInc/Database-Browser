@@ -2,7 +2,6 @@ package org.databasebrowser.core;
 
 import java.util.List;
 import java.util.Map;
-import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import org.databasebrowser.core.application.services.ConnectionService;
 import org.databasebrowser.core.domain.Database;
@@ -18,7 +17,7 @@ import org.databasebrowser.core.port.SqlExecutor;
 import org.databasebrowser.core.port.Vocabulary;
 
 class TestAdapter implements AdapterProvider {
-    static final BooleanSupplier RUN = () -> false;
+
     SqlExecutor executor;
     Runnable disconnect = () -> {};
 
@@ -39,7 +38,22 @@ class TestAdapter implements AdapterProvider {
 
     @Override
     public SchemaReader schema() {
-        return () -> new Database(List.of());
+        return new SchemaReader() {
+            @Override
+            public Database read() {
+                return new Database(List.of());
+            }
+
+            @Override
+            public Object getSchemaVersion() {
+                return 0;
+            }
+
+            @Override
+            public Object getDatabaseVersion() {
+                return 0;
+            }
+        };
     }
 
     @Override

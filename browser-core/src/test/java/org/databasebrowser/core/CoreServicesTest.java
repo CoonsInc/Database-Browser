@@ -1,6 +1,5 @@
 package org.databasebrowser.core;
 
-import static org.databasebrowser.core.TestAdapter.RUN;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.time.Duration;
@@ -32,7 +31,12 @@ class CoreServicesTest {
                     }
 
                     @Override
-                    public Object revision() {
+                    public Object getSchemaVersion() {
+                        return 0;
+                    }
+
+                    @Override
+                    public Object getDatabaseVersion() {
                         return revision;
                     }
                 };
