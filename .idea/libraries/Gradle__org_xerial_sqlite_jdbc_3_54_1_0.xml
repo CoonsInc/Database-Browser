@@ -1,0 +1,12 @@
+<component name="libraryTable">
+  <library name="Gradle: org.xerial:sqlite-jdbc:3.54.1.0" type="java-imported" external-system-id="GRADLE">
+    <properties groupId="org.xerial" artifactId="sqlite-jdbc" version="3.54.1.0" baseVersion="3.54.1.0" />
+    <CLASSES>
+      <root url="jar://$USER_HOME$/.gradle/caches/modules-2/files-2.1/org.xerial/sqlite-jdbc/3.54.1.0/b74a59de3ae1dbab7c550fe7c46099980261a676/sqlite-jdbc-3.54.1.0.jar!/" />
+    </CLASSES>
+    <JAVADOC />
+    <SOURCES>
+      <root url="jar://$USER_HOME$/.gradle/caches/modules-2/files-2.1/org.xerial/sqlite-jdbc/3.54.1.0/e697dc748a092e3952414081d73c4ee19fb588c3/sqlite-jdbc-3.54.1.0-sources.jar!/" />
+    </SOURCES>
+  </library>
+</component>

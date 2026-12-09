@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<module external.linked.project.id=":browser-sqlite:main" external.linked.project.path="$MODULE_DIR$/../../../browser-sqlite" external.root.project.path="$MODULE_DIR$/../../.." external.system.id="GRADLE" external.system.module.group="Database-Browser" external.system.module.type="sourceSet" external.system.module.version="unspecified" type="JAVA_MODULE" version="4">
+  <component name="NewModuleRootManager">
+    <output url="file://$MODULE_DIR$/../../../browser-sqlite/build/classes/java/main" />
+    <exclude-output />
+    <content url="file://$MODULE_DIR$/../../../browser-sqlite/src/main">
+      <sourceFolder url="file://$MODULE_DIR$/../../../browser-sqlite/src/main/java" isTestSource="false" />
+    </content>
+    <orderEntry type="inheritedJdk" />
+    <orderEntry type="sourceFolder" forTests="false" />
+    <orderEntry type="module" module-name="Database-Browser.browser-core.main" />
+    <orderEntry type="library" name="Gradle: org.xerial:sqlite-jdbc:3.54.1.0" level="project" />
+    <orderEntry type="library" scope="PROVIDED" name="Gradle: org.jspecify:jspecify:1.0.0" level="project" />
+  </component>
+</module>

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="ProjectModuleManager">
+    <modules>
+      <module fileurl="file://$PROJECT_DIR$/.idea/modules/Database-Browser.iml" filepath="$PROJECT_DIR$/.idea/modules/Database-Browser.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/modules/browser-core/Database-Browser.browser-core.iml" filepath="$PROJECT_DIR$/.idea/modules/browser-core/Database-Browser.browser-core.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/modules/browser-core/Database-Browser.browser-core.main.iml" filepath="$PROJECT_DIR$/.idea/modules/browser-core/Database-Browser.browser-core.main.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/modules/browser-core/Database-Browser.browser-core.test.iml" filepath="$PROJECT_DIR$/.idea/modules/browser-core/Database-Browser.browser-core.test.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/modules/browser-sqlite/Database-Browser.browser-sqlite.iml" filepath="$PROJECT_DIR$/.idea/modules/browser-sqlite/Database-Browser.browser-sqlite.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/modules/browser-sqlite/Database-Browser.browser-sqlite.main.iml" filepath="$PROJECT_DIR$/.idea/modules/browser-sqlite/Database-Browser.browser-sqlite.main.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/modules/browser-sqlite/Database-Browser.browser-sqlite.test.iml" filepath="$PROJECT_DIR$/.idea/modules/browser-sqlite/Database-Browser.browser-sqlite.test.iml" />
+    </modules>
+  </component>
+</project>
