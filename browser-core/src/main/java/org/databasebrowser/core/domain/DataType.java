@@ -1,0 +1,6 @@
+package org.databasebrowser.core.domain;
+
+/** Имя типа в диалекте адаптера. Пустое имя означает отсутствие объявления. */
+public interface DataType {
+    String name();
+}

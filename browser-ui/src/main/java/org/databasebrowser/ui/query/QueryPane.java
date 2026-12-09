@@ -1,0 +1,240 @@
+package org.databasebrowser.ui.query;
+
+import java.math.BigDecimal;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.function.Consumer;
+import javafx.beans.property.ReadOnlyBooleanProperty;
+import javafx.beans.property.ReadOnlyBooleanWrapper;
+import javafx.beans.property.ReadOnlyStringWrapper;
+import javafx.geometry.Insets;
+import javafx.scene.control.Button;
+import javafx.scene.control.Label;
+import javafx.scene.control.TableColumn;
+import javafx.scene.control.TableView;
+import javafx.scene.control.TextArea;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
+import javafx.scene.layout.BorderPane;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.VBox;
+import javafx.stage.Window;
+import org.databasebrowser.core.application.services.CsvService;
+import org.databasebrowser.core.application.services.SqlService;
+import org.databasebrowser.core.domain.sql.Row;
+import org.databasebrowser.core.domain.sql.SqlBatch;
+import org.databasebrowser.core.domain.sql.SqlCursor;
+import org.databasebrowser.ui.common.BackgroundTasks;
+import org.databasebrowser.ui.common.Dialogs;
+
+public final class QueryPane extends BorderPane {
+    private static final int BATCH_SIZE = 100;
+    private static final int MAX_BATCHES = 200;
+    private static final Duration QUERY_TIMEOUT = Duration.ofSeconds(30);
+
+    private final TextArea editor = new TextArea();
+    private final TableView<Row> table = new TableView<>();
+    private final Label position = new Label();
+    private final ReadOnlyBooleanWrapper connected = new ReadOnlyBooleanWrapper();
+    private final ReadOnlyBooleanWrapper canBack = new ReadOnlyBooleanWrapper();
+    private final ReadOnlyBooleanWrapper canForward = new ReadOnlyBooleanWrapper();
+    private final ReadOnlyBooleanWrapper exportAvailable = new ReadOnlyBooleanWrapper();
+    private final BackgroundTasks tasks;
+    private final Consumer<String> status;
+    private final Runnable refreshSchema;
+
+    private SqlService sql;
+    private SqlCursor cursor;
+    private List<String> columns = List.of();
+    private SqlBatch batch = new SqlBatch(List.of(), true);
+    private final List<SqlBatch> batches = new ArrayList<>();
+    private int index = -1;
+    private int batchesLoaded;
+
+    public QueryPane(BackgroundTasks tasks, Consumer<String> status, Runnable refreshSchema) {
+        this.tasks = tasks;
+        this.status = status;
+        this.refreshSchema = refreshSchema;
+
+        editor.setPromptText("Введите SQL");
+        editor.setPrefRowCount(6);
+        table.setPlaceholder(new Label("Результаты запроса"));
+
+        Button execute = new Button("Выполнить");
+        execute.disableProperty().bind(tasks.busy().or(connected.not()));
+        execute.setOnAction(event -> execute());
+        editor.addEventFilter(KeyEvent.KEY_PRESSED, event -> {
+            if (event.isShortcutDown() && event.getCode() == KeyCode.ENTER && !execute.isDisabled()) {
+                execute.fire();
+                event.consume();
+            }
+        });
+
+        Button explain = new Button("План");
+        explain.disableProperty().bind(tasks.busy().or(connected.not()));
+        explain.setOnAction(event -> explain());
+
+        Button back = new Button("Назад");
+        back.disableProperty().bind(tasks.busy().or(canBack.not()));
+        back.setOnAction(event -> back());
+
+        Button next = new Button("Следующие " + BATCH_SIZE);
+        next.disableProperty().bind(tasks.busy().or(canForward.not()));
+        next.setOnAction(event -> next());
+
+        Button cancel = new Button("Отменить");
+        cancel.disableProperty().bind(tasks.cancellable().not());
+        cancel.setOnAction(event -> tasks.cancel());
+
+        VBox top = new VBox(8, editor, new HBox(8, execute, explain, back, next, position, cancel));
+        top.setPadding(new Insets(0, 0, 8, 0));
+        setTop(top);
+        setCenter(table);
+    }
+
+    public void useConnection(SqlService sql) {
+        this.sql = sql;
+        connected.set(sql != null);
+        clear();
+    }
+
+    public ReadOnlyBooleanProperty exportAvailable() {
+        return exportAvailable.getReadOnlyProperty();
+    }
+
+    public void exportCsv(Window owner, CsvService csv) {
+        Dialogs.saveFile(owner, "Сохранить CSV", "result.csv", "csv").ifPresent(file -> {
+            List<String> exportedColumns = columns;
+            SqlBatch exportedBatch = batch;
+            tasks.submitInterruptible(() -> csv.exportSelectedBatch(file.toPath(), exportedColumns, exportedBatch),
+                rows -> status.accept("Строк в CSV · " + rows));
+        });
+    }
+
+    private void execute() {
+        String statement = editor.getText();
+        if (statement.isBlank()) {
+            status.accept("Введите SQL");
+            return;
+        }
+
+        clear();
+        SqlService service = sql;
+        status.accept("Выполняется запрос…");
+        tasks.submitInterruptible(() -> service.execute(statement, QUERY_TIMEOUT), this::show);
+    }
+
+    private void explain() {
+        String statement = editor.getText();
+        if (statement.isBlank()) {
+            status.accept("Введите SQL");
+            return;
+        }
+
+        SqlService service = sql;
+        status.accept("Строится план…");
+        tasks.submitInterruptible(() -> service.explain(statement, QUERY_TIMEOUT, false), nodes -> {
+            status.accept("План построен");
+            QueryPlanDialog.show(getScene().getWindow(), nodes);
+        });
+    }
+
+    private void show(SqlCursor result) {
+        cursor = result;
+        columns = result.columns();
+        table.getColumns().clear();
+        for (int i = 0; i < columns.size(); i++) {
+            int position = i;
+            TableColumn<Row, String> column = new TableColumn<>(columns.get(i));
+            column.setCellValueFactory(cell ->
+                new ReadOnlyStringWrapper(format(cell.getValue().valueAt(position))));
+            table.getColumns().add(column);
+        }
+        if (columns.isEmpty()) {
+            cursor = null;
+            var affected = result.rowsAffected();
+            status.accept(affected.isPresent() ? "Изменено строк · " + affected.getAsLong() : "Команда выполнена");
+            refreshSchema.run();
+        } else {
+            fetchMore();
+        }
+    }
+
+    private void back() {
+        showAt(index - 1);
+    }
+
+    private void next() {
+        if (index + 1 < batches.size()) {
+            showAt(index + 1);
+        } else {
+            fetchMore();
+        }
+    }
+
+    private void fetchMore() {
+        status.accept("Чтение следующей порции…");
+        SqlCursor current = cursor;
+        tasks.submitInterruptible(() -> sql.cursors().fetch(current, BATCH_SIZE), loaded -> {
+            batches.add(loaded);
+            batchesLoaded++;
+            if (batches.size() > MAX_BATCHES) {
+                batches.remove(0);
+            }
+            if (loaded.complete()) {
+                cursor = null;
+            }
+            showAt(batches.size() - 1);
+        });
+    }
+
+    private void showAt(int target) {
+        index = target;
+        SqlBatch shown = batches.get(target);
+        batch = shown;
+        table.getItems().setAll(shown.rows());
+        exportAvailable.set(!columns.isEmpty());
+        canBack.set(index > 0);
+        canForward.set(cursor != null || index < batches.size() - 1);
+
+        List<Row> rows = shown.rows();
+        int ordinal = batchesLoaded - batches.size() + index;
+        int from = ordinal * BATCH_SIZE + 1;
+        String label = rows.isEmpty() ? "Строк нет" : "Строки " + from + "–" + (from + rows.size() - 1);
+        if (shown.complete()) {
+            label += " (конец)";
+        }
+        position.setText(label);
+        status.accept(label);
+    }
+
+    private void clear() {
+        cursor = null;
+        columns = List.of();
+        batch = new SqlBatch(List.of(), true);
+        batches.clear();
+        batchesLoaded = 0;
+        index = -1;
+        position.setText("");
+        table.getItems().clear();
+        table.getColumns().clear();
+        canBack.set(false);
+        canForward.set(false);
+        exportAvailable.set(false);
+    }
+
+    private static String format(Object value) {
+        if (value == null) {
+            return "NULL";
+        }
+        if (value instanceof byte[] bytes) {
+            return "0x" + HexFormat.of().formatHex(bytes);
+        }
+        if (value instanceof BigDecimal number) {
+            return number.toPlainString();
+        }
+        return value.toString();
+    }
+}
