@@ -5,8 +5,18 @@ plugins {
 
 subprojects {
     repositories { mavenCentral() }
-    tasks.withType(JavaCompile).configureEach {
-        options.release = 17
-        options.encoding = 'UTF-8'
+
+    plugins.withId('java') {
+        java {
+            sourceCompatibility = JavaVersion.VERSION_17
+            targetCompatibility = JavaVersion.VERSION_17
+        }
+
+        tasks.withType(JavaCompile).configureEach {
+            options.release = 17
+            options.encoding = 'UTF-8'
+        }
+
+        tasks.withType(Test).configureEach { useJUnitPlatform() }
     }
 }
