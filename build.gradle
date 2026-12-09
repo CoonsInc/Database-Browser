@@ -6,6 +6,10 @@ plugins {
 subprojects {
     repositories { mavenCentral() }
 
+    plugins.withId('org.openjfx.javafxplugin') {
+        javafx { version = '21.0.4' }
+    }
+
     plugins.withId('java') {
         java {
             sourceCompatibility = JavaVersion.VERSION_17
