@@ -11,17 +11,21 @@ import org.databasebrowser.core.port.SqlExecutor;
 import org.databasebrowser.core.port.Vocabulary;
 import org.databasebrowser.sqlite.jdbc.SqliteErrors;
 import org.databasebrowser.sqlite.jdbc.SqliteQueries;
+import org.databasebrowser.sqlite.schema.read.SqliteSchemaReader;
 import org.sqlite.SQLiteConnection;
 
 final class SqliteAdapter implements AdapterProvider {
     private final SQLiteConnection connection;
     private final boolean readOnly;
     private final SqliteQueries queries;
+    private final SqliteSchemaReader schema;
+    private final Vocabulary vocabulary = new SqliteVocabulary();
 
     SqliteAdapter(SQLiteConnection connection, boolean readOnly) {
         this.connection = connection;
         this.readOnly = readOnly;
         queries = new SqliteQueries(connection);
+        schema = new SqliteSchemaReader(connection);
     }
 
     @Override
@@ -40,7 +44,7 @@ final class SqliteAdapter implements AdapterProvider {
 
     @Override
     public SchemaReader schema() {
-        throw unsupported();
+        return schema;
     }
 
     @Override
@@ -50,7 +54,7 @@ final class SqliteAdapter implements AdapterProvider {
 
     @Override
     public Vocabulary vocabulary() {
-        throw unsupported();
+        return vocabulary;
     }
 
     @Override

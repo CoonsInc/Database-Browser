@@ -5,6 +5,7 @@ import org.databasebrowser.core.domain.error.SqlExecutionException;
 import org.databasebrowser.core.domain.error.UnsupportedFeatureException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import org.jspecify.annotations.Nullable;
 
 /** Проверяет границу команды. Синтаксис SQL разбирает SQLite. */
@@ -111,6 +112,21 @@ public final class SqliteSql {
         return "EXPLAIN QUERY PLAN " + sql.substring(first.start());
     }
 
+    /** Извлекает текст после ключевого слова вне кавычек и скобок. */
+    public static Optional<String> afterKeyword(String sql, String keyword) {
+        int depth = 0;
+        for (SqliteToken token : tokens(sql)) {
+            if (token.is("(")) {
+                depth++;
+            } else if (token.is(")")) {
+                depth--;
+            } else if (depth == 0 && token.is(keyword)) {
+                return Optional.of(sql.substring(token.end()).strip());
+            }
+        }
+        return Optional.empty();
+    }
+
     public static @Nullable String identifier(String sql, SqliteToken token) {
         char first = sql.charAt(token.start());
         if (first == '"' || first == (char) 96 || first == '[') {
@@ -118,6 +134,10 @@ public final class SqliteSql {
             return first == '[' ? name : name.replace(String.valueOf(first).repeat(2), String.valueOf(first));
         }
         return isIdentifierChar(first) ? token.text() : null;
+    }
+
+    public static String quoteIdentifier(String identifier) {
+        return "\"" + identifier.replace("\"", "\"\"") + "\"";
     }
 
     /** SQLite сравнивает имена без учёта регистра только для ASCII. */
