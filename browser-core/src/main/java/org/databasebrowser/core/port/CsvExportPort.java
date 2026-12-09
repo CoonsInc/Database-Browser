@@ -1,16 +1,10 @@
 package org.databasebrowser.core.port;
 
-import org.databasebrowser.core.domain.Exports.Cancellation;
-import org.databasebrowser.core.domain.Exports.CsvOptions;
-import org.databasebrowser.core.domain.Exports.CsvResult;
-import org.databasebrowser.core.domain.Exports.RowSource;
-import org.databasebrowser.core.domain.Exports.Target;
+import java.nio.file.Path;
+import org.databasebrowser.core.domain.export.CsvOptions;
+import org.databasebrowser.core.domain.sql.SqlCursor;
 
-/**
- * Pull batches from source; poll cancellation throughout writing. Never buffer entire source.
- * Throw categorized IO/CANCELLED errors. Caller owns closing source.
- */
 public interface CsvExportPort {
-    CsvResult exportCsv(
-        RowSource rowSource, Target target, CsvOptions options, Cancellation cancellation);
+    /** Записывает строки из курсора, которым управляет вызывающая сторона. */
+    long export(Path target, SqlCursor rows, CsvOptions options);
 }

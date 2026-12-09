@@ -1,133 +1,101 @@
 package org.databasebrowser.core;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
+import static org.junit.jupiter.api.Assertions.*;
 
 import java.nio.charset.StandardCharsets;
-import java.util.Collections;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicBoolean;
-import org.databasebrowser.core.application.CsvService;
-import org.databasebrowser.core.domain.Errors.Code;
-import org.databasebrowser.core.domain.Errors.CoreException;
-import org.databasebrowser.core.domain.Exports.CsvOptions;
-import org.databasebrowser.core.domain.Exports.CsvResult;
-import org.databasebrowser.core.domain.Exports.Escaping;
-import org.databasebrowser.core.domain.Exports.RowScope;
-import org.databasebrowser.core.domain.Exports.RowSource;
-import org.databasebrowser.core.domain.Exports.Target;
-import org.databasebrowser.core.domain.Sql.Batch;
-import org.databasebrowser.core.domain.Sql.ResultColumn;
-import org.databasebrowser.core.domain.Sql.Row;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.databasebrowser.core.application.services.CsvService;
+import org.databasebrowser.core.domain.error.FileAccessException;
+import org.databasebrowser.core.domain.error.InvalidInputException;
+import org.databasebrowser.core.domain.error.OperationCancelledException;
+import org.databasebrowser.core.domain.export.CsvOptions;
+import org.databasebrowser.core.domain.sql.Row;
+import org.databasebrowser.core.domain.sql.SqlBatch;
+import org.databasebrowser.core.domain.sql.SqlCursor;
 import org.junit.jupiter.api.Test;
 
 class CsvServiceTest {
-    static class Source implements RowSource {
-        int reads, closed, remaining = 5;
-
-        public List<ResultColumn> columns() {
-            return List.of();
-        }
-
-        public RowScope scope() {
-            return RowScope.FULL_SOURCE;
-        }
-
-        public Batch fetch(int size) {
-            assertTrue(size <= 2);
-            reads++;
-            int n = Math.min(size, remaining);
-            remaining -= n;
-            return new Batch(Collections.nCopies(n, new Row(List.of())), remaining == 0);
-        }
-
-        public void close() {
-            closed++;
-        }
-    }
-    CsvOptions options =
-        new CsvOptions(true, ',', StandardCharsets.UTF_8, "NULL", Escaping.MINIMAL, 2);
+    private static final Path FILE = Path.of("result.csv");
+    private static final CsvOptions FULL = new CsvOptions(false, ';',
+        StandardCharsets.UTF_8, "", 80_000);
 
     @Test
-    void streamsAndCloses() {
-        Source source = new Source();
-        CsvService service = new CsvService((s, t, o, c) -> {
-            long count = 0;
-            Batch b;
-            do {
-                b = s.fetch(100);
-                count += b.rows().size();
-            } while (!b.complete());
-            return new CsvResult(count);
+    void streamsBoundedPagesAndClosesBeforePublishing() {
+        var requests = new ArrayList<Integer>();
+        var closes = new AtomicInteger();
+        var rows = source(requests, closes);
+
+        var csv = new CsvService((target, source, options) -> {
+            assertEquals(FILE, target);
+            assertEquals(FULL, options);
+            assertFalse(source.fetch(options.batchSize()).complete());
+            assertEquals(0, closes.get());
+            assertTrue(source.fetch(options.batchSize()).complete());
+            assertEquals(1, closes.get());
+            return 2;
         });
-        assertEquals(5,
-            service.export(source, RowScope.FULL_SOURCE, new Target("out"), options, () -> false)
-                .rowsWritten());
-        assertEquals(3, source.reads);
-        assertEquals(1, source.closed);
+
+        assertEquals(2, csv.export(FILE, rows, FULL));
+        assertEquals(List.of(10_000, 10_000), requests);
+        assertEquals(1, closes.get());
     }
 
     @Test
-    void errorClosesAndPreserves() {
-        Source source = new Source();
-        CoreException failure = new CoreException(Code.IO, "disk full");
-        CsvService service = new CsvService((s, t, o, c) -> {
-            s.fetch(2);
-            throw failure;
-        });
-        assertSame(failure,
-            assertThrows(CoreException.class,
-                ()
-                    -> service.export(
-                        source, RowScope.FULL_SOURCE, new Target("out"), options, () -> false)));
-        assertEquals(1, source.closed);
+    void rejectsInvalidFormatAndReleasesTheCursor() {
+        var requests = new ArrayList<Integer>();
+        var closes = new AtomicInteger();
+        var csv = new CsvService((target, source, options) -> fail("Invalid format reached the file port"));
+        var invalid = new CsvOptions(true, '"', StandardCharsets.UTF_8, "NULL", 1);
+
+        assertThrows(InvalidInputException.class,
+            () -> csv.export(FILE, source(requests, closes), invalid));
+        assertTrue(requests.isEmpty());
+        assertEquals(1, closes.get());
     }
 
     @Test
-    void cancelCloses() {
-        Source source = new Source();
-        AtomicBoolean cancelled = new AtomicBoolean();
-        CsvService service = new CsvService((s, t, o, c) -> {
-            s.fetch(2);
-            cancelled.set(true);
-            s.fetch(2);
-            return new CsvResult(0);
-        });
-        assertEquals(Code.CANCELLED,
-            assertThrows(CoreException.class,
-                ()
-                    -> service.export(
-                        source, RowScope.FULL_SOURCE, new Target("out"), options, cancelled::get))
-                .code());
-        assertEquals(1, source.closed);
-    }
-
-    @Test
-    void wrongScopeRejectedAndClosed() {
-        Source source = new Source();
-        CsvService service = new CsvService((s, t, o, c) -> {
-            fail("Must not reach port");
-            return new CsvResult(0);
-        });
-        assertEquals(Code.UNSUPPORTED,
-            assertThrows(CoreException.class,
-                ()
-                    -> service.export(
-                        source, RowScope.REMAINING, new Target("out"), options, () -> false))
-                .code());
-        assertEquals(1, source.closed);
-    }
-
-    @Test
-    void selectedBatchIsExplicit() {
-        try (RowSource source = CsvService.selectedBatch(
-                 List.of(), new Batch(List.of(new Row(List.of())), false))) {
-            assertEquals(RowScope.SELECTED_BATCH, source.scope());
-            assertTrue(source.fetch(1).complete());
-            assertTrue(source.fetch(1).rows().isEmpty());
+    void releasesSourceWhenCancelledOrFilePortFails() {
+        var requests = new ArrayList<Integer>();
+        var closes = new AtomicInteger();
+        var cancelled = new CsvService((target, source, options) -> source.fetch(1).rows().size());
+        Thread.currentThread().interrupt();
+        try {
+            assertThrows(OperationCancelledException.class,
+                () -> cancelled.export(FILE, source(requests, closes), FULL));
+        } finally {
+            Thread.interrupted();
         }
+        assertTrue(requests.isEmpty());
+
+        var diskError = new CsvService((target, source, options) -> {
+            throw new FileAccessException("write failed");
+        });
+        assertThrows(FileAccessException.class,
+            () ->
+            diskError.export(FILE, source(requests, closes), FULL));
+        assertEquals(2, closes.get());
+    }
+
+    private static SqlCursor source(List<Integer> requests, AtomicInteger closes) {
+        return new SqlCursor() {
+            @Override
+            public List<String> columns() {
+                return List.of("value");
+            }
+
+            @Override
+            public SqlBatch fetch(int size) {
+                requests.add(size);
+                return new SqlBatch(List.of(new Row(List.of(requests.size()))), requests.size() > 1);
+            }
+
+            @Override
+            public void close() {
+                closes.incrementAndGet();
+            }
+        };
     }
 }
