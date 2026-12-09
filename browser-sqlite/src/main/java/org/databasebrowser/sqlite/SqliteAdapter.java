@@ -10,15 +10,18 @@ import org.databasebrowser.core.port.SchemaReader;
 import org.databasebrowser.core.port.SqlExecutor;
 import org.databasebrowser.core.port.Vocabulary;
 import org.databasebrowser.sqlite.jdbc.SqliteErrors;
+import org.databasebrowser.sqlite.jdbc.SqliteQueries;
 import org.sqlite.SQLiteConnection;
 
 final class SqliteAdapter implements AdapterProvider {
     private final SQLiteConnection connection;
     private final boolean readOnly;
+    private final SqliteQueries queries;
 
     SqliteAdapter(SQLiteConnection connection, boolean readOnly) {
         this.connection = connection;
         this.readOnly = readOnly;
+        queries = new SqliteQueries(connection);
     }
 
     @Override
@@ -42,7 +45,7 @@ final class SqliteAdapter implements AdapterProvider {
 
     @Override
     public SqlExecutor sql() {
-        throw unsupported();
+        return queries;
     }
 
     @Override
