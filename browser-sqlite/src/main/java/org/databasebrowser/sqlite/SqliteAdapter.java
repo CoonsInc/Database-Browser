@@ -65,7 +65,7 @@ final class SqliteAdapter implements AdapterProvider {
 
     @Override
     public QueryPlanReader queryPlans() {
-        throw unsupported();
+        return queries;
     }
 
     @Override

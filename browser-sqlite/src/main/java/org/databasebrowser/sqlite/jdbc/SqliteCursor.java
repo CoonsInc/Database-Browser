@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.OptionalLong;
@@ -16,6 +17,7 @@ import org.sqlite.SQLiteConnection;
 
 final class SqliteCursor implements SqlCursor {
     private final SQLiteConnection connection;
+    private final Duration timeout;
     private final List<String> columns;
     private final OptionalLong affected;
     private PreparedStatement statement;
@@ -23,9 +25,10 @@ final class SqliteCursor implements SqlCursor {
     private boolean started;
     private boolean hasRow;
 
-    SqliteCursor(SQLiteConnection connection, PreparedStatement statement, ResultSet rows,
+    SqliteCursor(SQLiteConnection connection, Duration timeout, PreparedStatement statement, ResultSet rows,
         List<String> columns, OptionalLong affected) {
         this.connection = connection;
+        this.timeout = timeout;
         this.statement = statement;
         this.rows = rows;
         this.columns = List.copyOf(columns);
@@ -52,9 +55,10 @@ final class SqliteCursor implements SqlCursor {
                 return new SqlBatch(List.of(), true);
             }
 
-            try {
+            var progress = new SqliteProgress(connection, timeout);
+            try (progress) {
                 if (!started) {
-                    hasRow = rows.next();
+                    hasRow = advance(progress);
                     started = true;
                 }
 
@@ -65,16 +69,23 @@ final class SqliteCursor implements SqlCursor {
                         values.add(value(rows.getObject(position)));
                     }
                     batch.add(new Row(values));
-                    hasRow = rows.next();
+                    hasRow = advance(progress);
                 }
                 if (!hasRow) {
                     close();
                 }
                 return new SqlBatch(batch, !hasRow);
             } catch (SQLException e) {
-                throw SqliteErrors.sqlFailure(e);
+                throw progress.failure(e);
             }
         }
+    }
+
+    private boolean advance(SqliteProgress progress) throws SQLException {
+        progress.checkStopped();
+        boolean available = rows.next();
+        progress.checkStopped();
+        return available;
     }
 
     private static Object value(Object value) {

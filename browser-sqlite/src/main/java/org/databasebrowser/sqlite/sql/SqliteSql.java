@@ -5,6 +5,7 @@ import org.databasebrowser.core.domain.error.SqlExecutionException;
 import org.databasebrowser.core.domain.error.UnsupportedFeatureException;
 import java.util.ArrayList;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /** Проверяет границу команды. Синтаксис SQL разбирает SQLite. */
 public final class SqliteSql {
@@ -25,6 +26,34 @@ public final class SqliteSql {
         }
         rejectManualTransaction(tokens.get(start));
         return changesRows(tokens, start, end);
+    }
+
+    public static List<String> splitStatements(String sql) {
+        var tokens = checkedTokens(sql);
+        List<String> statements = new ArrayList<>();
+        int start = nextStatement(tokens, 0);
+        while (start < tokens.size()) {
+            int end = statementEnd(tokens, start);
+            statements.add(sql.substring(tokens.get(start).start(), tokens.get(end - 1).end()));
+            start = nextStatement(tokens, end);
+        }
+        return statements;
+    }
+
+    public static boolean validateScriptStatement(String sql) {
+        var tokens = tokens(sql);
+        var first = tokens.get(0);
+        rejectManualTransaction(first);
+        // Эти команды могут менять состояние подключения вне транзакции.
+        int commandIndex = first.is("EXPLAIN") ? (is(tokens, 1, "QUERY") && is(tokens, 2, "PLAN") ? 3 : 1) : 0;
+        if (commandIndex >= tokens.size()) {
+            throw new InvalidInputException("После EXPLAIN нужна команда SQL");
+        }
+        var command = tokens.get(commandIndex);
+        if (command.is("PRAGMA") || command.is("ATTACH") || command.is("DETACH") || command.is("VACUUM")) {
+            throw new UnsupportedFeatureException("Выполните эту команду отдельно от скрипта");
+        }
+        return changesRows(tokens, 0, tokens.size());
     }
 
     private static List<SqliteToken> checkedTokens(String sql) {
@@ -62,6 +91,33 @@ public final class SqliteSql {
             || first.is("SAVEPOINT") || first.is("RELEASE")) {
             throw new UnsupportedFeatureException("SQLite manual transactions are not supported");
         }
+    }
+
+    public static boolean isBusyTimeoutPragma(String sql) {
+        var tokens = checkedTokens(sql);
+        int start = nextStatement(tokens, 0);
+        int name = is(tokens, start + 2, ".") ? start + 3 : start + 1;
+        return is(tokens, start, "PRAGMA") && name < tokens.size()
+            && sameIdentifier(identifier(sql, tokens.get(name)), "busy_timeout");
+    }
+
+    public static String estimatedPlanSql(String sql) {
+        validateSingleStatement(sql);
+        SqliteToken first = tokens(sql).stream().filter(token -> !token.is(";"))
+            .findFirst().orElseThrow();
+        if (!first.is("SELECT") && !first.is("VALUES") && !first.is("WITH") && !isWrite(first)) {
+            throw new UnsupportedFeatureException("SQLite can explain a SELECT or data change");
+        }
+        return "EXPLAIN QUERY PLAN " + sql.substring(first.start());
+    }
+
+    public static @Nullable String identifier(String sql, SqliteToken token) {
+        char first = sql.charAt(token.start());
+        if (first == '"' || first == (char) 96 || first == '[') {
+            String name = sql.substring(token.start() + 1, token.end() - 1);
+            return first == '[' ? name : name.replace(String.valueOf(first).repeat(2), String.valueOf(first));
+        }
+        return isIdentifierChar(first) ? token.text() : null;
     }
 
     /** SQLite сравнивает имена без учёта регистра только для ASCII. */
