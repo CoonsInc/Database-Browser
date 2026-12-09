@@ -1,0 +1,58 @@
+package org.databasebrowser.ui.common;
+
+import java.io.File;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.function.Function;
+import javafx.scene.control.ButtonType;
+import javafx.scene.control.Dialog;
+import javafx.scene.control.TextArea;
+import javafx.stage.FileChooser;
+import javafx.stage.Window;
+import javafx.util.StringConverter;
+
+public final class Dialogs {
+    private Dialogs() {}
+
+    public static boolean preview(Window owner, String title, String message, String text, ButtonType action) {
+        Dialog<ButtonType> dialog = new Dialog<>();
+        dialog.initOwner(owner);
+        dialog.setTitle(title);
+        dialog.setHeaderText(message.isBlank() ? null : message);
+        dialog.setResizable(true);
+
+        TextArea content = new TextArea(text);
+        content.setEditable(false);
+        content.setPrefSize(660, 360);
+        dialog.getDialogPane().setContent(content);
+
+        dialog.getDialogPane().getButtonTypes().add(action);
+        if (action != ButtonType.OK) {
+            dialog.getDialogPane().getButtonTypes().add(ButtonType.CANCEL);
+        }
+        return dialog.showAndWait().filter(action::equals).isPresent();
+    }
+
+    public static Optional<File> saveFile(Window owner, String title, String name, String extension) {
+        FileChooser chooser = new FileChooser();
+        chooser.setTitle(title);
+        chooser.setInitialFileName(name);
+        chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter(
+            extension.toUpperCase(Locale.ROOT), "*." + extension));
+        return Optional.ofNullable(chooser.showSaveDialog(owner));
+    }
+
+    public static <T> StringConverter<T> labels(Function<T, String> label) {
+        return new StringConverter<>() {
+            @Override
+            public String toString(T value) {
+                return value == null ? "" : label.apply(value);
+            }
+
+            @Override
+            public T fromString(String value) {
+                throw new UnsupportedOperationException();
+            }
+        };
+    }
+}
