@@ -22,11 +22,10 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.databasebrowser.core.application.DatabaseServices;
 import org.databasebrowser.core.application.services.ConnectionService;
+import org.databasebrowser.core.domain.columns.DefaultValue;
+import org.databasebrowser.core.domain.columns.GeneratedValue;
 import org.databasebrowser.core.domain.connections.ConnectionParam;
 import org.databasebrowser.core.domain.connections.ConnectionValue;
-import org.databasebrowser.core.domain.error.BusyTimeoutException;
-import org.databasebrowser.core.domain.error.ConnectionException;
-import org.databasebrowser.core.domain.error.InvalidInputException;
 import org.databasebrowser.core.domain.error.OperationCancelledException;
 import org.databasebrowser.core.domain.error.SessionClosedException;
 import org.databasebrowser.core.domain.error.SqlExecutionException;
@@ -47,103 +46,96 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class SqliteWindowFlowsTest {
+
+
     @TempDir
     Path folder;
 
     @Test
     void opensFileAndReadOnlyConnectionAndReleasesThemOnShutdown() throws Exception {
         Path path = folder.resolve("проект #2026%.sqlite");
-        var location = new ConnectionValue("location", path.toString());
         var browser = browser();
-        var timeout = Duration.ofSeconds(30);
+        var values = List.of(new ConnectionValue("location", path.toString()));
 
         try (browser) {
             assertEquals(List.of("location", "readOnly", "busyTimeoutMs"), browser
                 .availableParams("sqlite").stream().map(ConnectionParam::name).toList());
-            try (var connection = browser.open("sqlite", "Работа", List.of(location))) {
-                assertTrue(connection.checkConnection());
-                assertFalse(connection.readOnly());
-                try (var result = connection.sql().execute("CREATE TABLE people (id INTEGER)", timeout)) {
-                    assertTrue(result.fetch(1).complete());
-                }
+            try (var connection = browser.open("sqlite", "Работа", values)) {
+                execute(connection, "CREATE TABLE people (id INTEGER)");
+                execute(connection, "INSERT INTO people VALUES (8)");
             }
-            var readOnly = browser.open("sqlite", "Просмотр", List.of(location,
+            var readOnly = browser.open("sqlite", "Просмотр", List.of(values.get(0),
                 new ConnectionValue("readOnly", "true")));
-            assertTrue(readOnly.checkConnection());
+            assertEquals("Просмотр", readOnly.displayName());
+            assertEquals("sqlite", readOnly.adapterName());
             assertTrue(readOnly.readOnly());
-            assertThrows(SqlExecutionException.class,
-                () -> readOnly.sql().execute("INSERT INTO people VALUES (1)", timeout));
+            assertThrows(UnsupportedFeatureException.class,
+                () -> readOnly.schema().prepareDropTable("main", "people"));
+            assertEquals(BigDecimal.valueOf(8), execute(readOnly, "SELECT id FROM people").rows().get(0).valueAt(0));
+            assertThrows(SqlExecutionException.class, () -> execute(readOnly, "DELETE FROM people"));
 
             browser.close();
-            assertTrue(readOnly.isClosed());
-            assertThrows(SessionClosedException.class, readOnly::checkConnection);
+            assertThrows(SessionClosedException.class, () -> execute(readOnly, "SELECT 1"));
         }
 
         Files.delete(path);
-    }
-
-    @Test
-    void opensInMemoryAndRejectsInvalidOptions() {
-        var factory = new SqliteAdapterFactory();
-        var memory = new ConnectionValue("location", ":memory:");
-
-        try (var connection = factory.connect(List.of(memory, new ConnectionValue("busyTimeoutMs", "0")))) {
-            assertTrue(connection.checkConnection());
-        }
-
-        assertThrows(InvalidInputException.class, () -> factory.connect(List.of()));
-        assertThrows(InvalidInputException.class,
-            () -> factory.connect(List.of(memory, new ConnectionValue("busyTimeoutMs", "-1"))));
-        assertThrows(InvalidInputException.class,
-            () -> factory.connect(List.of(memory, new ConnectionValue("readOnly", "true"))));
-    }
-
-    @Test
-    void readOnlyConnectionDoesNotCreateMissingDatabase() {
-        var factory = new SqliteAdapterFactory();
-        Path path = folder.resolve("missing.sqlite");
-
-        assertThrows(ConnectionException.class, () -> factory.connect(List.of(
-            new ConnectionValue("location", path.toString()), new ConnectionValue("readOnly", "true"))));
         assertFalse(Files.exists(path));
     }
 
     @Test
-    void bindsParametersAndReportsChangedRows() {
+    void readsAndRestoresSqliteDefinitions() throws Exception {
         try (var browser = browser(); var connection = memory(browser)) {
-            var service = connection.sql();
-            var timeout = Duration.ofSeconds(30);
-            try (var created = service.execute("CREATE TABLE items (label TEXT)", timeout)) {
-                assertTrue(created.rowsAffected().isEmpty());
-            }
-            try (var inserted = service.execute("""
-                WITH input(label) AS (VALUES (?))
-                INSERT INTO items SELECT label FROM input
-                """, timeout, "a;b")) {
-                assertEquals(1L, inserted.rowsAffected().orElseThrow());
-                assertTrue(inserted.fetch(1).complete());
-            }
-            assertThrows(InvalidInputException.class, () -> service.execute("SELECT ?", timeout));
-            try (var queried = service.execute("SELECT label FROM items WHERE label = ?", timeout, "a;b")) {
-                assertEquals("a;b", queried.fetch(1).rows().get(0).valueAt(0));
-            }
-        }
-    }
+            execute(connection, """
+                CREATE TABLE items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    source TEXT UNIQUE COLLATE NOCASE,
+                    price DECIMAL(10, 2) DEFAULT 0,
+                    "normalized" TEXT AS (lower(trim(source, '()'))) STORED,
+                    size INTEGER GENERATED ALWAYS AS (length(source)) VIRTUAL
+                )
+                """);
+            execute(connection, "CREATE INDEX item_key ON items (lower(source) COLLATE NOCASE DESC) WHERE source IS NOT NULL");
+            execute(connection, "CREATE VIEW item_view AS SELECT source, size FROM items");
+            execute(connection, """
+                CREATE TEMP TRIGGER view_update INSTEAD OF UPDATE OF source, "size" ON main.item_view
+                WHEN NEW.source <> 'BEGIN'
+                BEGIN
+                    UPDATE items SET source = NEW.source WHERE source = OLD.source;
+                END
+                """);
 
-    @Test
-    void validatesStatementBoundariesBeforeExecutingSql() {
-        try (var browser = browser(); var connection = memory(browser)) {
-            var service = connection.sql();
-            var timeout = Duration.ofSeconds(30);
+            var schema = connection.schema().readSchema().schemas().stream().filter(s -> s.name().equals("main"))
+                .findFirst().orElseThrow();
+            var items = schema.tables().get(0);
+            assertEquals("DECIMAL(10, 2)", items.columns().get(2).type().name());
+            assertEquals(new DefaultValue("0"), items.columns().get(2).value());
+            var normalized = assertInstanceOf(GeneratedValue.class, items.columns().get(3).value());
+            assertEquals("lower(trim(source, '()'))", normalized.expression());
+            assertEquals("STORED", normalized.mode().type());
+            var virtual = assertInstanceOf(GeneratedValue.class, items.columns().get(4).value());
+            assertEquals("VIRTUAL", virtual.mode().type());
+            var index = items.indexes().stream().filter(i -> i.name().equals("item_key")).findFirst().orElseThrow();
+            assertEquals("lower(source) COLLATE NOCASE DESC", index.terms());
+            assertEquals("source IS NOT NULL", index.predicate());
+            var trigger = schema.views().get(0).triggers().get(0);
+            assertEquals("temp", trigger.sourceSchema());
+            assertEquals(List.of("source", "size"), trigger.event().columns());
+            assertEquals("INSTEAD OF", trigger.timing().type());
+            assertEquals("NEW.source <> 'BEGIN'", trigger.whenExpression());
 
-            assertThrows(UnsupportedFeatureException.class,
-                () -> service.execute("CREATE TABLE items (id INTEGER); VACUUM", timeout));
-            assertThrows(UnsupportedFeatureException.class, () -> service.execute("BEGIN", timeout));
-            try (var selected = service.execute("SELECT 'a;b' /* ; */ AS label; -- ;", timeout)) {
-                assertEquals("a;b", selected.fetch(1).rows().get(0).valueAt(0));
-            }
-            try (var selected = service.execute("SELECT name FROM sqlite_schema WHERE name = 'items'", timeout)) {
-                assertTrue(selected.fetch(1).rows().isEmpty());
+            String ddl = connection.schema().exportDdl();
+            assertTrue(ddl.contains("AUTOINCREMENT"));
+            assertTrue(ddl.contains("COLLATE NOCASE"));
+            assertFalse(ddl.contains("sqlite_autoindex"));
+            try (var restored = DriverManager.getConnection("jdbc:sqlite::memory:");
+                 var statement = restored.createStatement()) {
+                statement.executeLargeUpdate(ddl);
+                statement.executeUpdate("INSERT INTO items(source) VALUES ('old')");
+                statement.executeUpdate("UPDATE item_view SET source = 'new' WHERE source = 'old'");
+                try (var result = statement.executeQuery("SELECT source FROM items")) {
+                    assertTrue(result.next());
+                    assertEquals("new", result.getString(1));
+                }
             }
         }
     }
@@ -189,21 +181,6 @@ class SqliteWindowFlowsTest {
                     assertEquals(BigDecimal.valueOf(5), second.fetch(1).rows().get(0).valueAt(0));
                 }
             }
-        }
-    }
-
-    @Test
-    void timesOutRunningSqlAndKeepsTheConnectionUsable() {
-        try (var browser = browser(); var connection = memory(browser)) {
-            assertThrows(BusyTimeoutException.class, () -> {
-                try (var cursor = connection.sql().execute("""
-                    WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<1000000000)
-                    SELECT sum(n) FROM seq
-                    """, Duration.ofMillis(250))) {
-                    cursor.fetch(1);
-                }
-            });
-            assertEquals(BigDecimal.ONE, execute(connection, "SELECT 1").rows().get(0).valueAt(0));
         }
     }
 

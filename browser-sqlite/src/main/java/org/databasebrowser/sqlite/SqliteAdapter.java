@@ -1,7 +1,6 @@
 package org.databasebrowser.sqlite;
 
 import java.sql.SQLException;
-import org.databasebrowser.core.domain.error.UnsupportedFeatureException;
 import org.databasebrowser.core.port.AdapterProvider;
 import org.databasebrowser.core.port.DdlExporter;
 import org.databasebrowser.core.port.QueryPlanReader;
@@ -12,6 +11,7 @@ import org.databasebrowser.core.port.Vocabulary;
 import org.databasebrowser.sqlite.jdbc.SqliteErrors;
 import org.databasebrowser.sqlite.jdbc.SqliteQueries;
 import org.databasebrowser.sqlite.schema.change.SqliteSchemaChange;
+import org.databasebrowser.sqlite.schema.export.SqliteDdlExporter;
 import org.databasebrowser.sqlite.schema.read.SqliteSchemaReader;
 import org.sqlite.SQLiteConnection;
 
@@ -22,6 +22,7 @@ final class SqliteAdapter implements AdapterProvider {
     private final SqliteSchemaReader schema;
     private final SchemaChange changes;
     private final Vocabulary vocabulary = new SqliteVocabulary();
+    private final DdlExporter ddl = new SqliteDdlExporter();
 
     SqliteAdapter(SQLiteConnection connection, boolean readOnly) {
         this.connection = connection;
@@ -67,7 +68,7 @@ final class SqliteAdapter implements AdapterProvider {
 
     @Override
     public DdlExporter ddlExporter() {
-        throw unsupported();
+        return ddl;
     }
 
     @Override
@@ -84,9 +85,5 @@ final class SqliteAdapter implements AdapterProvider {
                 throw SqliteErrors.connectionFailure(e);
             }
         }
-    }
-
-    private static UnsupportedFeatureException unsupported() {
-        return new UnsupportedFeatureException("Операция адаптера SQLite пока не поддерживается");
     }
 }
