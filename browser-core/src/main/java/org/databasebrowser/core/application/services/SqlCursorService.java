@@ -1,37 +1,42 @@
 package org.databasebrowser.core.application.services;
 
 import java.util.List;
-import org.databasebrowser.core.application.DatabaseServices;
+import java.util.OptionalLong;
 import org.databasebrowser.core.domain.error.InvalidInputException;
 import org.databasebrowser.core.domain.sql.SqlBatch;
 import org.databasebrowser.core.domain.sql.SqlCursor;
-import org.jspecify.annotations.Nullable;
 
-public final class SqlCursorService implements AutoCloseable {
-    private final DatabaseServices connection;
-    private @Nullable SqlCursor current;
+public final class SqlCursorService implements SqlCursor {
+    private final DatabaseSession session;
+    private final SqlCursor source;
 
-    public SqlCursorService(DatabaseServices connection) {
-        this.connection = connection;
+    SqlCursorService(DatabaseSession session, SqlCursor source) {
+        this.session = session;
+        this.source = source;
     }
 
-    SqlCursor own(SqlCursor cursor) {
-        current = cursor;
-        return cursor;
+    @Override
+    public List<String> columns() {
+        return session.execute(adapter -> source.columns());
     }
 
-    public SqlBatch fetch(SqlCursor cursor, int size) {
+    @Override
+    public OptionalLong rowsAffected() {
+        return session.execute(adapter -> source.rowsAffected());
+    }
+
+    @Override
+    public SqlBatch fetch(int size) {
         if (size < 1) {
             throw new InvalidInputException("Размер порции должен быть положительным");
         }
-        synchronized (connection) {
-            connection.checkOpen();
-            if (cursor != current) {
+        return session.execute(adapter -> {
+            if (!session.isCurrent(this)) {
                 return new SqlBatch(List.of(), true);
             }
             SqlBatch batch;
             try {
-                batch = cursor.fetch(size);
+                batch = source.fetch(size);
             } catch (RuntimeException | Error failure) {
                 try {
                     close();
@@ -46,16 +51,15 @@ public final class SqlCursorService implements AutoCloseable {
                 close();
             }
             return batch;
-        }
+        });
     }
 
     @Override
     public void close() {
-        synchronized (connection) {
-            if (current != null) {
-                current.close();
-                current = null;
-            }
-        }
+        session.closeCursor(this);
+    }
+
+    void closeSource() {
+        source.close();
     }
 }

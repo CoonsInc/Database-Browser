@@ -177,7 +177,7 @@ public final class QueryPane extends BorderPane {
     private void fetchMore() {
         status.accept("Чтение следующей порции…");
         SqlCursor current = cursor;
-        tasks.submitInterruptible(() -> sql.cursors().fetch(current, BATCH_SIZE), loaded -> {
+        tasks.submitInterruptible(() -> current.fetch(BATCH_SIZE), loaded -> {
             batches.add(loaded);
             batchesLoaded++;
             if (batches.size() > MAX_BATCHES) {

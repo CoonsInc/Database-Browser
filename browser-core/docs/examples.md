@@ -1,7 +1,8 @@
 # Примеры вызовов
 
-JavaFX выполняет обращения к ядру в фоновой задаче. Пример использует SQLite,
-зарегистрированный в `browser-app`.
+В приложении операции с базой и файлами выполняются в фоновой задаче.
+Пример использует адаптер SQLite, зарегистрированный в `browser-app`. Предполагается, что
+в `local.db` ещё нет таблицы `items`.
 
 ```java
 var adapters = Map.of(SqliteAdapterFactory.ID, new SqliteAdapterFactory());
@@ -13,13 +14,14 @@ try (var browser = new ConnectionService(adapters, new LocalTextFiles());
         List.of(), List.of(), List.of(), null);
     var draft = schema.prepareCreateTable(table);
     // Показать draft.ddl() и продолжить после подтверждения.
-    if (!draft.blocked()) {
-        schema.applyChange(draft);
+    if (draft.blocked()) {
+        throw new IllegalStateException(String.join("\n", draft.errors()));
     }
+    schema.applyChange(draft);
 
     var csv = new CsvService(new CsvFiles());
     try (var cursor = db.sql().execute("SELECT id FROM items", Duration.ofSeconds(30))) {
-        csv.exportSelectedBatch(Path.of("result.csv"), cursor.columns(), cursor.fetch(100);
+        csv.exportSelectedBatch(Path.of("result.csv"), cursor.columns(), cursor.fetch(100));
     }
 
     var ddl = schema.exportDdl();
