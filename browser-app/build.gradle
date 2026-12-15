@@ -10,6 +10,6 @@ dependencies {
     implementation project(':browser-io')
 }
 
-javafx { modules = ['javafx.graphics'] }
+javafx { modules = ['javafx.controls'] }
 
 application { mainClass = 'org.databasebrowser.app.App' }

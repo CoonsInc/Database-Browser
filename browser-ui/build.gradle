@@ -6,7 +6,6 @@ plugins {
 dependencies { api project(':browser-core') }
 
 javafx {
-    version = '21.0.4'
     modules = ['javafx.controls']
     configuration = 'api'
 }

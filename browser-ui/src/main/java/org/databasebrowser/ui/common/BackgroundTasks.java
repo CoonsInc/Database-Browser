@@ -37,7 +37,11 @@ public final class BackgroundTasks implements AutoCloseable {
     }
 
     public <T> void submit(Supplier<T> command, Consumer<T> done) {
-        submit(command, done, null);
+        submit(command, done, error);
+    }
+
+    public <T> void submit(Supplier<T> command, Consumer<T> done, Consumer<Throwable> failed) {
+        submit(command, done, failed, null);
     }
 
     public <T> void submitInterruptible(Supplier<T> command, Consumer<T> done) {
@@ -53,7 +57,7 @@ public final class BackgroundTasks implements AutoCloseable {
             } finally {
                 running.set(null);
             }
-        }, done, () -> {
+        }, done, error, () -> {
             cancelled.set(true);
             var active = running.get();
             if (active != null) {
@@ -62,7 +66,7 @@ public final class BackgroundTasks implements AutoCloseable {
         });
     }
 
-    private <T> void submit(Supplier<T> command, Consumer<T> done, Runnable cancel) {
+    private <T> void submit(Supplier<T> command, Consumer<T> done, Consumer<Throwable> failed, Runnable cancel) {
         if (closed || busy.get()) {
             return;
         }
@@ -82,7 +86,7 @@ public final class BackgroundTasks implements AutoCloseable {
         task.setOnFailed(event -> {
             finish();
             if (!closed) {
-                error.accept(task.getException());
+                failed.accept(task.getException());
             }
         });
         cancellation = cancel;
