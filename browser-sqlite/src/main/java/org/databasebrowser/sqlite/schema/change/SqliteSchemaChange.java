@@ -1,0 +1,303 @@
+package org.databasebrowser.sqlite.schema.change;
+
+import static org.databasebrowser.sqlite.sql.SqliteSql.quoteIdentifier;
+import static org.databasebrowser.sqlite.sql.SqliteSql.sameIdentifier;
+
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.function.Supplier;
+import java.util.stream.Collectors;
+import org.databasebrowser.core.domain.Column;
+import org.databasebrowser.core.domain.Constraint;
+import org.databasebrowser.core.domain.Index;
+import org.databasebrowser.core.domain.SchemaChangeDraft;
+import org.databasebrowser.core.domain.Table;
+import org.databasebrowser.core.domain.View;
+import org.databasebrowser.core.domain.columns.DefaultValue;
+import org.databasebrowser.core.domain.columns.GeneratedValue;
+import org.databasebrowser.core.domain.constraints.ColumnsDetail;
+import org.databasebrowser.core.domain.constraints.ExpressionDetail;
+import org.databasebrowser.core.domain.constraints.ReferenceDetail;
+import org.databasebrowser.core.domain.error.ChangeOutcomeUnknownException;
+import org.databasebrowser.core.domain.error.ConflictException;
+import org.databasebrowser.core.domain.error.CoreException;
+import org.databasebrowser.core.domain.error.InvalidInputException;
+import org.databasebrowser.core.domain.error.UnsupportedFeatureException;
+import org.databasebrowser.core.port.SchemaChange;
+import org.databasebrowser.sqlite.SqliteVocabulary;
+import org.databasebrowser.sqlite.domain.SqliteConstraintKind;
+import org.databasebrowser.sqlite.jdbc.SqliteErrors;
+import org.databasebrowser.sqlite.schema.read.SqliteSchemaReader;
+import org.databasebrowser.sqlite.sql.SqliteSql;
+import org.jspecify.annotations.Nullable;
+import org.sqlite.SQLiteConnection;
+import org.sqlite.SQLiteErrorCode;
+
+public final class SqliteSchemaChange implements SchemaChange {
+    private final SQLiteConnection connection;
+    private final SqliteSchemaReader reader;
+
+    public SqliteSchemaChange(SQLiteConnection connection, SqliteSchemaReader reader) {
+        this.connection = connection;
+        this.reader = reader;
+    }
+
+    @Override
+    public SchemaChangeDraft prepareCreateTable(String schema, Table table) {
+        return prepare(() -> List.of(createTable(qualified(schema, table.name()), table)));
+    }
+
+    @Override
+    public SchemaChangeDraft prepareDropTable(String schema, String table) {
+        return prepare(() -> List.of("DROP TABLE " + qualified(schema, table)), true, null);
+    }
+
+    @Override
+    public SchemaChangeDraft prepareAddColumn(String schema, String table, Column column) {
+        return prepare(() -> List.of("ALTER TABLE " + qualified(schema, table) + " ADD COLUMN " + column(column)));
+    }
+
+    @Override
+    public SchemaChangeDraft prepareRenameColumn(String schema, String table, String oldName, String newName) {
+        return prepare(() -> List.of("ALTER TABLE " + qualified(schema, table)
+            + " RENAME COLUMN " + identifier(oldName) + " TO " + identifier(newName)));
+    }
+
+    @Override
+    public SchemaChangeDraft prepareDropColumn(String schema, String table, String name) {
+        return prepare(() -> List.of("ALTER TABLE " + qualified(schema, table) + " DROP COLUMN " + identifier(name)),
+            true, null);
+    }
+
+    @Override
+    public SchemaChangeDraft prepareCreateIndex(String schema, String table, Index index) {
+        return prepare(() -> List.of(createIndex(schema, table, index)));
+    }
+
+    @Override
+    public SchemaChangeDraft prepareDropIndex(String schema, String index) {
+        return prepare(() -> List.of("DROP INDEX " + qualified(schema, index)));
+    }
+
+    @Override
+    public SchemaChangeDraft prepareCreateView(String schema, View view) {
+        return prepare(() -> List.of(createView(schema, view.name(), view)));
+    }
+
+    @Override
+    public SchemaChangeDraft prepareReplaceView(String schema, View view) {
+        return prepare(() -> replaceView(schema, view), false,
+            () -> createView(schema, "dbbrowser_probe_" + UUID.randomUUID(), view));
+    }
+
+    @Override
+    public SchemaChangeDraft prepareDropView(String schema, String view) {
+        return prepare(() -> List.of("DROP VIEW " + qualified(schema, view)));
+    }
+
+    private SchemaChangeDraft prepare(Supplier<List<String>> generate) {
+        return prepare(generate, false, null);
+    }
+
+    private SchemaChangeDraft prepare(Supplier<List<String>> generate, boolean destructive,
+        @Nullable Supplier<String> replacementProbe) {
+        Object revision = reader.getDatabaseVersion();
+        List<String> sql = List.of();
+        try {
+            if (!safeConfiguration()) {
+                return blocked(sql, revision, "Для изменения схемы включите внешние ключи и выключите writable_schema и legacy_alter_table");
+            }
+
+            sql = generate.get();
+            validate(sql, replacementProbe);
+
+            List<String> warnings = destructive ? List.of("Данные удаляемого объекта будут потеряны") : List.of();
+            return new SchemaChangeDraft(String.join(";\n\n", sql), warnings, List.of(), revision);
+        } catch (ConflictException | UnsupportedFeatureException e) {
+            throw e;
+        } catch (CoreException e) {
+            return blocked(sql, revision, e.getMessage());
+        } catch (SQLException e) {
+            return blocked(sql, revision, SqliteErrors.sqlFailure(e).getMessage());
+        }
+    }
+
+    private void validate(List<String> sql, @Nullable Supplier<String> replacementProbe) throws SQLException {
+        for (String statement : sql) {
+            SqliteSql.validateSingleStatement(statement);
+        }
+
+        for (int i = 0; i < sql.size(); i++) {
+            String statement = replacementProbe != null && i == 1 ? replacementProbe.get() : sql.get(i);
+            try (var prepared = connection.prepareStatement("EXPLAIN " + statement)) {
+                // Проверяем компиляцию будущей команды без изменения схемы.
+            }
+        }
+    }
+
+    @Override
+    public void apply(SchemaChangeDraft draft) {
+        if (draft.blocked()) {
+            throw new InvalidInputException("Нельзя применить план с ошибками");
+        }
+
+        var statements = SqliteSql.splitStatements(draft.ddl());
+        statements.forEach(SqliteSql::validateScriptStatement);
+        var db = connection.getDatabase();
+        try {
+            db.exec("BEGIN IMMEDIATE", false);
+        } catch (SQLException e) {
+            if (e.getErrorCode() == SQLiteErrorCode.SQLITE_BUSY_SNAPSHOT.code) {
+                throw new ConflictException("База изменилась. Подготовьте новый предпросмотр",
+                    e.getErrorCode(), e.getSQLState());
+            }
+            throw SqliteErrors.sqlFailure(e);
+        }
+
+        try {
+            if (!Objects.equals(draft.revision(), reader.getDatabaseVersion()) || !safeConfiguration()) {
+                throw conflict();
+            }
+            for (String statement : statements) {
+                db.exec(statement, false);
+            }
+            db.exec("COMMIT", false);
+        } catch (SQLException | RuntimeException e) {
+            try {
+                db.exec("ROLLBACK", false);
+            } catch (SQLException cleanup) {
+                var unknown = new ChangeOutcomeUnknownException("Не удалось подтвердить откат SQLite");
+                unknown.addSuppressed(SqliteErrors.sqlFailure(cleanup));
+                throw unknown;
+            }
+            if (e instanceof SQLException error) {
+                throw SqliteErrors.sqlFailure(error);
+            }
+            throw (RuntimeException) e;
+        }
+    }
+
+    private List<String> replaceView(String schema, View replacement) {
+        String target = qualified(schema, replacement.name());
+        if (reader.hasViewTriggers(schema, replacement.name()) || !replacement.triggers().isEmpty()) {
+            throw new UnsupportedFeatureException("Замена требует одноимённого представления без триггеров");
+        }
+        return List.of("DROP VIEW " + target, createView(schema, replacement.name(), replacement));
+    }
+
+    private static String createIndex(String schema, String table, Index index) {
+        String prefix = index.unique() ? "CREATE UNIQUE INDEX " : "CREATE INDEX ";
+        return prefix + qualified(schema, index.name()) + " ON " + identifier(table) + " (" + index.terms() + ")"
+            + (index.predicate() == null ? "" : " WHERE " + index.predicate());
+    }
+
+    private static String createView(String schema, String name, View view) {
+        if (!view.triggers().isEmpty()) {
+            throw unsupported();
+        }
+        String columns = view.columns().isEmpty() ? "" : " (" + names(view.columns()) + ")";
+        SqliteSql.estimatedPlanSql(view.query());
+        var first = SqliteSql.tokens(view.query()).get(0);
+        if (!first.is("SELECT") && !first.is("WITH") && !first.is("VALUES")) {
+            throw new InvalidInputException("Укажите запрос для представления");
+        }
+        return "CREATE VIEW " + qualified(schema, name) + columns + " AS " + view.query();
+    }
+
+    private static String createTable(String target, Table table) {
+        if (!table.indexes().isEmpty() || !table.triggers().isEmpty()) {
+            throw new UnsupportedFeatureException("Создайте индексы и триггеры отдельно");
+        }
+        List<String> definitions = new ArrayList<>();
+        table.columns().forEach(column -> definitions.add(column(column)));
+        boolean hasPrimaryKey = false;
+        for (var constraint : table.constraints()) {
+            if (constraint.kind() instanceof SqliteConstraintKind
+                && constraint.kind().type().equals(SqliteConstraintKind.PRIMARY_KEY.type())) {
+                if (hasPrimaryKey) {
+                    throw new InvalidInputException("Укажите один первичный ключ");
+                }
+                hasPrimaryKey = true;
+            }
+            definitions.add(constraint(constraint));
+        }
+        return "CREATE TABLE " + target + " (\n    " + String.join(",\n    ", definitions) + "\n)";
+    }
+
+    private static String column(Column column) {
+        String type = column.type().name();
+        String declared = type.isEmpty() ? "" : " " + (SqliteVocabulary.hasStandardType(type)
+            ? type : identifier(type));
+        return identifier(column.name()) + declared + (column.nullable() ? "" : " NOT NULL") + columnValue(column);
+    }
+
+    private static String columnValue(Column column) {
+        if (column.value() instanceof DefaultValue fallback) {
+            return " DEFAULT (" + fallback.expression() + ")";
+        }
+        if (column.value() instanceof GeneratedValue generated) {
+            String mode = generated.mode().type();
+            if (!sameIdentifier(mode, "VIRTUAL") && !sameIdentifier(mode, "STORED")) {
+                throw unsupported();
+            }
+            return " GENERATED ALWAYS AS (" + generated.expression() + ") " + mode;
+        }
+        return "";
+    }
+
+    private static String constraint(Constraint constraint) {
+        String name = constraint.name() == null ? "" : "CONSTRAINT " + identifier(constraint.name()) + " ";
+        var kind = constraint.kind();
+        if (!(kind instanceof SqliteConstraintKind)) {
+            throw unsupported();
+        }
+        String prefix = name + kind.type();
+        if (kind.detail() instanceof ColumnsDetail columns) {
+            return prefix + " (" + names(columns.columns()) + ")";
+        }
+        if (kind.detail() instanceof ExpressionDetail expression) {
+            return prefix + " (" + expression.expression() + ")";
+        }
+        if (kind.detail() instanceof ReferenceDetail reference) {
+            return prefix + " (" + names(reference.columns()) + ") REFERENCES "
+                + identifier(reference.reference()) + (reference.referencedColumns().isEmpty()
+                    ? "" : " (" + names(reference.referencedColumns()) + ")");
+        }
+        throw unsupported();
+    }
+
+    private boolean safeConfiguration() throws SQLException {
+        return reader.pragma("foreign_keys") == 1 && reader.pragma("writable_schema") == 0
+            && reader.pragma("legacy_alter_table") == 0;
+    }
+
+    private static String qualified(String schema, String name) {
+        return identifier(schema) + "." + identifier(name);
+    }
+
+    private static String names(List<String> names) {
+        return names.stream().map(SqliteSchemaChange::identifier).collect(Collectors.joining(", "));
+    }
+
+    private static String identifier(String name) {
+        if (name == null || name.isBlank() || name.indexOf(0) >= 0) {
+            throw new InvalidInputException("Укажите имя объекта схемы");
+        }
+        return quoteIdentifier(name);
+    }
+
+    private static SchemaChangeDraft blocked(List<String> sql, Object revision, String message) {
+        return new SchemaChangeDraft(String.join(";\n\n", sql), List.of(), List.of(message), revision);
+    }
+
+    private static CoreException unsupported() {
+        return new UnsupportedFeatureException("Изменение требует перестройки таблицы или не поддерживается SQLite");
+    }
+
+    private static CoreException conflict() {
+        return new ConflictException("База изменилась. Подготовьте новый предпросмотр");
+    }
+}

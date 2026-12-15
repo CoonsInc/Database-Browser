@@ -1,7 +1,5 @@
 package org.databasebrowser.ui;
 
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
 import javafx.application.Platform;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleObjectProperty;
@@ -181,28 +179,20 @@ public final class MainWindow implements AutoCloseable {
         var current = connection.get();
         var service = current.schema();
         var vocabulary = current.vocabulary();
-        CreateTableDialog.show(stage, vocabulary.availableTypes(), vocabulary.availableConstraintKinds()).ifPresent(table ->
-            tasks.submit(() -> service.prepareCreateTable(table), draft -> confirm(service, draft)));
+        CreateTableDialog.show(stage, vocabulary.availableTypes(), vocabulary.availableConstraintKinds(),
+            tasks, service::prepareCreateTable).ifPresent(draft -> applyTableDraft(service, draft));
     }
 
-    private void confirm(SchemaService service, SchemaChangeDraft draft) {
-        String messages = Stream.concat(draft.warnings().stream(), draft.errors().stream())
-            .collect(Collectors.joining("\n"));
-        var apply = new ButtonType("Применить", ButtonBar.ButtonData.OK_DONE);
-        boolean accepted = Dialogs.preview(stage, "Изменение схемы", messages, draft.ddl(),
-            draft.blocked() ? ButtonType.OK : apply);
-
-        if (accepted && !draft.blocked()) {
-            tasks.submit(() -> {
-                service.applyChange(draft);
-                return service.readSchema();
-            }, database -> {
-                if (connection.get() != null && connection.get().schema() == service) {
-                    showSchema(database);
-                    status.setText("Схема изменена");
-                }
-            });
-        }
+    private void applyTableDraft(SchemaService service, SchemaChangeDraft draft) {
+        tasks.submit(() -> {
+            service.applyChange(draft);
+            return service.readSchema();
+        }, database -> {
+            if (connection.get() != null && connection.get().schema() == service) {
+                showSchema(database);
+                status.setText("Схема изменена");
+            }
+        });
     }
 
     private void showError(Throwable failure) {

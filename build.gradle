@@ -5,8 +5,22 @@ plugins {
 
 subprojects {
     repositories { mavenCentral() }
-    tasks.withType(JavaCompile).configureEach {
-        options.release = 17
-        options.encoding = 'UTF-8'
+
+    plugins.withId('org.openjfx.javafxplugin') {
+        javafx { version = '27.0.1.1' }
+    }
+
+    plugins.withId('java') {
+        java {
+            toolchain {
+                languageVersion = JavaLanguageVersion.of(27)
+            }
+        }
+
+        tasks.withType(JavaCompile).configureEach {
+            options.encoding = 'UTF-8'
+        }
+
+        tasks.withType(Test).configureEach { useJUnitPlatform() }
     }
 }
