@@ -14,42 +14,52 @@ import javafx.scene.control.TreeView;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.text.Text;
 import org.databasebrowser.core.domain.Column;
-import org.databasebrowser.core.domain.Constraint;
 import org.databasebrowser.core.domain.Database;
 import org.databasebrowser.core.domain.Table;
+import org.databasebrowser.core.domain.View;
 import org.databasebrowser.core.domain.constraints.ColumnConstraintKind;
-import org.databasebrowser.core.domain.constraints.ColumnsDetail;
 import org.databasebrowser.core.domain.constraints.ReferenceConstraintKind;
-import org.databasebrowser.core.domain.constraints.ExpressionDetail;
-import org.databasebrowser.core.domain.constraints.ReferenceDetail;
 
 /** Дерево схемы: каждый узел знает вид объекта и ссылку на доменный объект. */
 public final class SchemaTree extends TreeView<SchemaTree.Node> {
-    public enum Kind { ROOT, SCHEMA, TABLE, COLUMN, CONSTRAINT, INDEX, VIEW, TRIGGER, FOLDER }
+    public enum Kind { ROOT, SCHEMA, TABLE, COLUMN, CONSTRAINT, INDEX, VIEW, TRIGGER, FOLDER, VIEWS }
 
-    public record Node(Kind kind, String label, String schemaName, Table table, Column column, int constraintIndex) {
+    public record Node(Kind kind, String label, String schemaName, Table table, Column column,
+        View view, int constraintIndex) {
+        Node(Kind kind, String label, String schemaName) {
+            this(kind, label, schemaName, null, null, null, -1);
+        }
+
         Node(String label) {
-            this(Kind.ROOT, label, null, null, null, -1);
+            this(Kind.ROOT, label, null, null, null, null, -1);
         }
 
         static Node schema(String name) {
-            return new Node(Kind.SCHEMA, name, name, null, null, -1);
+            return new Node(Kind.SCHEMA, name, name);
         }
 
         static Node table(String schemaName, Table table) {
-            return new Node(Kind.TABLE, table.name(), schemaName, table, null, -1);
+            return new Node(Kind.TABLE, table.name(), schemaName, table, null, null, -1);
         }
 
         static Node column(String schemaName, Table table, String label, Column column) {
-            return new Node(Kind.COLUMN, label, schemaName, table, column, -1);
+            return new Node(Kind.COLUMN, label, schemaName, table, column, null, -1);
         }
 
         static Node constraint(String schemaName, Table table, String label, int index) {
-            return new Node(Kind.CONSTRAINT, label, schemaName, table, null, index);
+            return new Node(Kind.CONSTRAINT, label, schemaName, table, null, null, index);
+        }
+
+        static Node view(String schemaName, View view) {
+            return new Node(Kind.VIEW, view.name(), schemaName, null, null, view, -1);
         }
 
         static Node of(Kind kind, String name) {
-            return new Node(kind, name, null, null, null, -1);
+            return new Node(kind, name, null);
+        }
+
+        static Node of(Kind kind, String name, String schemaName) {
+            return new Node(kind, name, schemaName);
         }
 
         String key(String parentKey) {
@@ -105,17 +115,20 @@ public final class SchemaTree extends TreeView<SchemaTree.Node> {
             var schemaNode = Node.schema(schemaObject.name());
             var namespace = branch(expanded, rootKey, schemaNode, true);
             var schemaKey = schemaNode.key(rootKey);
+            var schemaName = schemaObject.name();
             schemaObject.tables().forEach(table ->
-                namespace.getChildren().add(tableNode(expanded, schemaKey, schemaObject.name(), table)));
-            schemaObject.views().forEach(view -> {
-                var viewNode = Node.of(Kind.VIEW, view.name());
+                namespace.getChildren().add(tableNode(expanded, schemaKey, schemaName, table)));
+            var viewNodes = schemaObject.views().stream().map(view -> {
+                var viewNode = Node.view(schemaName, view);
                 var node = leaf(viewNode);
-                addFolder(expanded, node, viewNode.key(schemaKey), "Триггеры", view.triggers().stream()
-                    .map(trigger -> leaf(Node.of(Kind.TRIGGER, trigger.name()))).toList());
-                namespace.getChildren().add(node);
-            });
+                addFolder(expanded, node, viewNode.key(schemaKey), Kind.FOLDER, schemaName, "Триггеры",
+                    view.triggers().stream()
+                        .map(trigger -> leaf(Node.of(Kind.TRIGGER, trigger.name(), schemaName))).toList());
+                return node;
+            }).toList();
+            addFolder(expanded, namespace, rootKey, Kind.VIEWS, schemaName, "Представления", viewNodes);
             schemaObject.unattachedTriggers().forEach(trigger ->
-                namespace.getChildren().add(leaf(Node.of(Kind.TRIGGER, trigger.name()))));
+                namespace.getChildren().add(leaf(Node.of(Kind.TRIGGER, trigger.name(), schemaName))));
             database.getChildren().add(namespace);
         }
         setRoot(database);
@@ -155,49 +168,30 @@ public final class SchemaTree extends TreeView<SchemaTree.Node> {
             }
             return leaf(Node.column(schemaName, table, label.toString(), column));
         }).toList();
-        addFolder(expanded, item, tableKey, "Столбцы", columns);
+        addFolder(expanded, item, tableKey, Kind.FOLDER, schemaName, "Столбцы", columns);
 
         var tableConstraints = table.constraints();
         var constraints = new ArrayList<TreeItem<Node>>();
         for (int index = 0; index < tableConstraints.size(); index++) {
-            constraints.add(leaf(Node.constraint(schemaName, table, describe(tableConstraints.get(index)), index)));
+            constraints.add(leaf(Node.constraint(schemaName, table,
+                ConstraintEditor.describe(tableConstraints.get(index)), index)));
         }
-        addFolder(expanded, item, tableKey, "Ограничения", constraints);
-        addFolder(expanded, item, tableKey, "Индексы", table.indexes().stream()
-            .map(index -> leaf(Node.of(Kind.INDEX, index.name()))).toList());
-        addFolder(expanded, item, tableKey, "Триггеры", table.triggers().stream()
-            .map(trigger -> leaf(Node.of(Kind.TRIGGER, trigger.name()))).toList());
+        addFolder(expanded, item, tableKey, Kind.FOLDER, schemaName, "Ограничения", constraints);
+        addFolder(expanded, item, tableKey, Kind.FOLDER, schemaName, "Индексы", table.indexes().stream()
+            .map(index -> leaf(Node.of(Kind.INDEX, index.name(), schemaName))).toList());
+        addFolder(expanded, item, tableKey, Kind.FOLDER, schemaName, "Триггеры", table.triggers().stream()
+            .map(trigger -> leaf(Node.of(Kind.TRIGGER, trigger.name(), schemaName))).toList());
         return item;
-    }
-
-    /** Подпись ограничения: имя (если есть), вид и его параметры. */
-    private static String describe(Constraint constraint) {
-        var kind = constraint.kind();
-        var label = new StringBuilder();
-        if (constraint.name() != null && !constraint.name().isBlank()) {
-            label.append(constraint.name()).append(" · ");
-        }
-        label.append(kind.type());
-        if (kind.detail() instanceof ColumnsDetail columns) {
-            label.append(" (").append(String.join(", ", columns.columns())).append(")");
-        } else if (kind.detail() instanceof ExpressionDetail expression) {
-            label.append(" (").append(expression.expression()).append(")");
-        } else if (kind.detail() instanceof ReferenceDetail reference) {
-            label.append(" (").append(String.join(", ", reference.columns())).append(") → ").append(reference.reference());
-            if (!reference.referencedColumns().isEmpty()) {
-                label.append("(").append(String.join(", ", reference.referencedColumns())).append(")");
-            }
-        }
-        return label.toString();
     }
 
     /** Пустая папка не создаётся, непустая раскрыта как до перестроения. */
     private static void addFolder(Set<String> expanded, TreeItem<Node> parent, String parentKey,
-        String name, List<TreeItem<Node>> children) {
+        Kind kind, String schemaName, String name, List<TreeItem<Node>> children) {
         if (children.isEmpty()) {
             return;
         }
-        var folder = branch(expanded, parentKey, Node.of(Kind.FOLDER, name + " (" + children.size() + ")"), false);
+        var folder = branch(expanded, parentKey,
+            new Node(kind, name + " (" + children.size() + ")", schemaName), false);
         folder.getChildren().addAll(children);
         parent.getChildren().add(folder);
     }

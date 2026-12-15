@@ -53,11 +53,14 @@ import org.databasebrowser.ui.connection.OpenedConnection;
 import org.databasebrowser.ui.query.QueryPane;
 import org.databasebrowser.ui.schema.AddColumnDialog;
 import org.databasebrowser.ui.schema.AlterColumnDialog;
+import org.databasebrowser.ui.schema.ConstraintEditor;
+import org.databasebrowser.ui.schema.CreateIndexDialog;
 import org.databasebrowser.ui.schema.CreateTableDialog;
 import org.databasebrowser.ui.schema.DropConfirmDialog;
 import org.databasebrowser.ui.schema.RenameColumnDialog;
 import org.databasebrowser.ui.schema.SchemaChangeFlow;
 import org.databasebrowser.ui.schema.SchemaTree;
+import org.databasebrowser.ui.schema.ViewDialog;
 
 public final class MainWindow implements AutoCloseable {
     private final Stage stage;
@@ -83,6 +86,13 @@ public final class MainWindow implements AutoCloseable {
             createTableItem(),
             nodeAction("Добавить столбец…", SchemaTree.Kind.TABLE, this::addColumn),
             nodeAction("Удалить таблицу…", SchemaTree.Kind.TABLE, this::dropTable),
+            nodeAction("Создать индекс…", SchemaTree.Kind.TABLE, this::createIndex),
+            nodeAction("Добавить ограничение…", SchemaTree.Kind.TABLE, this::addConstraint),
+            nodeAction("Удалить индекс…", SchemaTree.Kind.INDEX, this::dropIndex),
+            nodeAction("Удалить ограничение…", SchemaTree.Kind.CONSTRAINT, this::dropConstraint),
+            nodeAction("Создать представление…", SchemaTree.Kind.VIEWS, this::createView),
+            nodeAction("Изменить представление…", SchemaTree.Kind.VIEW, this::alterView),
+            nodeAction("Удалить представление…", SchemaTree.Kind.VIEW, this::dropView),
             nodeAction("Изменить столбец…", SchemaTree.Kind.COLUMN, this::alterColumn),
             nodeAction("Переименовать столбец…", SchemaTree.Kind.COLUMN, this::renameColumn),
             nodeAction("Удалить столбец…", SchemaTree.Kind.COLUMN, this::dropColumn)));
@@ -135,7 +145,16 @@ public final class MainWindow implements AutoCloseable {
         create.disableProperty().bind(tasks.busy().or(createTableAvailable.not()));
         Menu schemaMenu = new Menu("Схема", null, refresh, create, new SeparatorMenuItem(),
             nodeAction("Добавить столбец…", SchemaTree.Kind.TABLE, this::addColumn),
-            nodeAction("Удалить таблицу…", SchemaTree.Kind.TABLE, this::dropTable), new SeparatorMenuItem(),
+            nodeAction("Удалить таблицу…", SchemaTree.Kind.TABLE, this::dropTable),
+            nodeAction("Создать индекс…", SchemaTree.Kind.TABLE, this::createIndex),
+            nodeAction("Добавить ограничение…", SchemaTree.Kind.TABLE, this::addConstraint),
+            nodeAction("Удалить индекс…", SchemaTree.Kind.INDEX, this::dropIndex),
+            nodeAction("Удалить ограничение…", SchemaTree.Kind.CONSTRAINT, this::dropConstraint),
+            new SeparatorMenuItem(),
+            nodeAction("Создать представление…", SchemaTree.Kind.VIEWS, this::createView),
+            nodeAction("Изменить представление…", SchemaTree.Kind.VIEW, this::alterView),
+            nodeAction("Удалить представление…", SchemaTree.Kind.VIEW, this::dropView),
+            new SeparatorMenuItem(),
             nodeAction("Изменить столбец…", SchemaTree.Kind.COLUMN, this::alterColumn),
             nodeAction("Переименовать столбец…", SchemaTree.Kind.COLUMN, this::renameColumn),
             nodeAction("Удалить столбец…", SchemaTree.Kind.COLUMN, this::dropColumn));
@@ -333,6 +352,74 @@ public final class MainWindow implements AutoCloseable {
         SchemaChangeFlow.run(stage, tasks, service, "Удаление таблицы",
             () -> dependencyNotes(service.findDependencies(new SchemaObjectRef(schemaName, ObjectKind.TABLE, table))),
             () -> service.prepareDropTable(schemaName, table), applied(service));
+    }
+
+    private void createIndex(SchemaTree.Node node) {
+        var service = connection.get().schema();
+        var table = node.table();
+        var columnNames = table.columns().stream().map(Column::name).toList();
+        CreateIndexDialog.show(stage, columnNames, table.name()).ifPresent(index ->
+            SchemaChangeFlow.run(stage, tasks, service, "Создание индекса",
+                () -> service.prepareCreateIndex(node.schemaName(), table.name(), index), applied(service)));
+    }
+
+    private void dropIndex(SchemaTree.Node node) {
+        var service = connection.get().schema();
+        var index = node.label();
+        if (!DropConfirmDialog.confirm(stage, "Удалить индекс «" + index + "»?")) {
+            return;
+        }
+        SchemaChangeFlow.run(stage, tasks, service, "Удаление индекса",
+            () -> service.prepareDropIndex(node.schemaName(), index), applied(service));
+    }
+
+    private void addConstraint(SchemaTree.Node node) {
+        var connection = this.connection.get();
+        var service = connection.schema();
+        var vocabulary = connection.vocabulary();
+        var table = node.table();
+        var columnNames = table.columns().stream().map(Column::name).toList();
+        tasks.submit(vocabulary::availableConstraintKinds, kinds ->
+            ConstraintEditor.show(stage, kinds, columnNames).ifPresent(constraint ->
+                SchemaChangeFlow.run(stage, tasks, service, "Добавление ограничения",
+                    () -> service.prepareAddConstraint(node.schemaName(), table.name(), constraint),
+                    applied(service))));
+    }
+
+    private void dropConstraint(SchemaTree.Node node) {
+        var service = connection.get().schema();
+        var table = node.table();
+        if (!DropConfirmDialog.confirm(stage,
+            "Удалить ограничение «" + node.label() + "» из таблицы «" + table.name() + "»?")) {
+            return;
+        }
+        SchemaChangeFlow.run(stage, tasks, service, "Удаление ограничения",
+            () -> service.prepareDropConstraint(node.schemaName(), table, node.constraintIndex()), applied(service));
+    }
+
+    private void createView(SchemaTree.Node node) {
+        var service = connection.get().schema();
+        ViewDialog.create(stage).ifPresent(view ->
+            SchemaChangeFlow.run(stage, tasks, service, "Создание представления",
+                () -> service.prepareCreateView(node.schemaName(), view), applied(service)));
+    }
+
+    private void alterView(SchemaTree.Node node) {
+        var service = connection.get().schema();
+        var current = node.view();
+        ViewDialog.edit(stage, current).ifPresent(replaced ->
+            SchemaChangeFlow.run(stage, tasks, service, "Замена представления",
+                () -> service.prepareReplaceView(node.schemaName(), replaced), applied(service)));
+    }
+
+    private void dropView(SchemaTree.Node node) {
+        var service = connection.get().schema();
+        var view = node.view();
+        if (!DropConfirmDialog.confirm(stage, "Удалить представление «" + view.name() + "»?")) {
+            return;
+        }
+        SchemaChangeFlow.run(stage, tasks, service, "Удаление представления",
+            () -> service.prepareDropView(node.schemaName(), view.name()), applied(service));
     }
 
     /** Обновить дерево и статус, если подключение за время задачи не поменяли. */
