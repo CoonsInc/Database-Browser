@@ -73,10 +73,34 @@ public final class ConnectionDialog {
                     values.add(new ConnectionValue(parameter.name(), value));
                 }
             });
-            String displayName = name.getText().isBlank() ? adapter : name.getText();
+            String displayName = name.getText().isBlank()
+                ? databaseName(adapter, values, parameters) : name.getText();
             return new ConnectionForm(adapter, displayName, List.copyOf(values));
         });
         return dialog.showAndWait();
+    }
+
+    /** Имя подключения по умолчанию: файл базы (для файловых адаптеров), иначе имя адаптера. */
+    private static String databaseName(String adapter, List<ConnectionValue> values,
+        Map<String, List<ConnectionParam>> parameters) {
+        var paths = parameters.getOrDefault(adapter, List.of()).stream()
+            .filter(parameter -> parameter.type() == ConnectionParamType.PATH)
+            .map(ConnectionParam::name).toList();
+        return values.stream()
+            .filter(value -> paths.contains(value.name()) && !value.value().isBlank())
+            .map(ConnectionValue::value)
+            .findFirst()
+            .map(ConnectionDialog::fileName)
+            .orElse(adapter);
+    }
+
+    private static String fileName(String path) {
+        try {
+            var file = java.nio.file.Path.of(path).getFileName();
+            return file != null ? file.toString() : path;
+        } catch (RuntimeException invalidPath) {
+            return path;
+        }
     }
 
     private static void addField(GridPane grid, Map<ConnectionParam, Supplier<String>> inputs,

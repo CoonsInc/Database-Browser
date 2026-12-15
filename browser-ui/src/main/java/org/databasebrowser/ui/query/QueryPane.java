@@ -29,6 +29,7 @@ import javafx.stage.Window;
 import org.databasebrowser.core.application.services.CsvService;
 import org.databasebrowser.core.application.services.SqlService;
 import org.databasebrowser.core.domain.error.CoreException;
+import org.databasebrowser.core.domain.error.OperationCancelledException;
 import org.databasebrowser.core.domain.export.CsvOptions;
 import org.databasebrowser.core.domain.plan.PlanNode;
 import org.databasebrowser.core.domain.sql.Row;
@@ -68,7 +69,6 @@ public final class QueryPane extends BorderPane {
     private SqlService sql;
     private SqlCursor cursor;
     private List<String> columns = List.of();
-    private String exportStatement;
     private final List<SqlBatch> batches = new ArrayList<>();
     private int index = -1;
     private int batchesLoaded;
@@ -150,25 +150,41 @@ public final class QueryPane extends BorderPane {
     }
 
     public void exportCsv(Window owner, CsvService csv) {
-        String statement = exportStatement;
         SqlService service = sql;
-        if (statement == null || service == null) {
+        List<String> exportedColumns = List.copyOf(columns);
+        List<SqlBatch> cached = List.copyOf(batches);
+        SqlCursor live = cursor;
+        int evicted = batchesLoaded - batches.size();
+        if (service == null || exportedColumns.isEmpty() || cached.isEmpty()) {
             status.accept("Выполните запрос");
             return;
         }
 
+        // Экспорт не перезапускает запрос: пишет сохранённые порции и дочитывает остаток курсора.
         Dialogs.saveFile(owner, "Сохранить CSV", "result.csv", "csv").ifPresent(file ->
             tasks.submitInterruptible(() -> csv.export(file.toPath(),
-                    service.execute(statement, QUERY_TIMEOUT), CsvOptions.defaults()),
+                    new CachedResultCursor(exportedColumns, cached,
+                        live == null ? null : size -> service.cursors().fetch(live, size),
+                        service.cursors()::close),
+                    CsvOptions.defaults()),
                 rows -> {
-                    // Экспорт перезапустил запрос: ядро закрыло экранный курсор,
-                    // листать дальше нельзя — только перезапуск.
-                    if (cursor != null) {
-                        cursor = null;
-                        canForward.set(index < batches.size() - 1);
-                    }
-                    status.accept("Строк в CSV · " + rows);
+                    dropExportedCursor();
+                    status.accept("Строк в CSV · " + rows
+                        + (evicted > 0 ? " · начало вытеснено из кеша, экспортированы последние "
+                            + batches.size() + " порций" : ""));
+                },
+                failure -> {
+                    dropExportedCursor();
+                    showError(failure);
                 }));
+    }
+
+    /** Экспорт закрыл экранный курсор: листать дальше нельзя — только перезапуск запроса. */
+    private void dropExportedCursor() {
+        if (cursor != null) {
+            cursor = null;
+            canForward.set(index < batches.size() - 1);
+        }
     }
 
     private void execute() {
@@ -179,7 +195,6 @@ public final class QueryPane extends BorderPane {
         }
 
         clear();
-        exportStatement = statement;
         SqlService service = sql;
         status.accept("Выполняется запрос…");
         tabs.getSelectionModel().select(resultsTab);
@@ -240,6 +255,8 @@ public final class QueryPane extends BorderPane {
     private void showError(Throwable failure) {
         errorPanel.setText(failure instanceof CoreException e
             ? e.getMessage() : "Не удалось выполнить операцию");
+        status.accept(failure instanceof OperationCancelledException
+            ? "Операция отменена" : "Ошибка выполнения");
     }
 
     private void show(SqlCursor result) {
@@ -331,7 +348,6 @@ public final class QueryPane extends BorderPane {
     private void clear() {
         cursor = null;
         columns = List.of();
-        exportStatement = null;
         batches.clear();
         batchesLoaded = 0;
         index = -1;

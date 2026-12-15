@@ -7,7 +7,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import javafx.beans.value.ObservableValue;
 import javafx.scene.control.TreeCell;
 import javafx.scene.control.TreeItem;
 import javafx.scene.control.TreeView;
@@ -22,7 +21,7 @@ import org.databasebrowser.core.domain.constraints.ReferenceConstraintKind;
 
 /** Дерево схемы: каждый узел знает вид объекта и ссылку на доменный объект. */
 public final class SchemaTree extends TreeView<SchemaTree.Node> {
-    public enum Kind { ROOT, SCHEMA, TABLE, COLUMN, CONSTRAINT, INDEX, VIEW, TRIGGER, FOLDER, VIEWS }
+    public enum Kind { ROOT, SCHEMA, TABLES, TABLE, COLUMN, CONSTRAINT, INDEX, VIEW, TRIGGER, FOLDER, VIEWS }
 
     public record Node(Kind kind, String label, String schemaName, Table table, Column column,
         View view, int constraintIndex) {
@@ -100,11 +99,6 @@ public final class SchemaTree extends TreeView<SchemaTree.Node> {
         return selected == null ? null : selected.getValue();
     }
 
-    /** Собственно свойство выбранного узла — для привязок пунктов меню. */
-    public ObservableValue<?> selection() {
-        return getSelectionModel().selectedItemProperty();
-    }
-
     /** Перестраивает дерево, восстанавливая ранее раскрытые узлы. */
     public void show(String name, Database snapshot) {
         Set<String> expanded = expandedKeys(getRoot());
@@ -116,8 +110,9 @@ public final class SchemaTree extends TreeView<SchemaTree.Node> {
             var namespace = branch(expanded, rootKey, schemaNode, true);
             var schemaKey = schemaNode.key(rootKey);
             var schemaName = schemaObject.name();
-            schemaObject.tables().forEach(table ->
-                namespace.getChildren().add(tableNode(expanded, schemaKey, schemaName, table)));
+            var tableNodes = schemaObject.tables().stream()
+                .map(table -> tableNode(expanded, schemaKey, schemaName, table)).toList();
+            addFolder(expanded, namespace, schemaKey, Kind.TABLES, schemaName, "Таблицы", tableNodes);
             var viewNodes = schemaObject.views().stream().map(view -> {
                 var viewNode = Node.view(schemaName, view);
                 var node = leaf(viewNode);

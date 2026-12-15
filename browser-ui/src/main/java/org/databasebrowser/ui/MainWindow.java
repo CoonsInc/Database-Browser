@@ -6,8 +6,6 @@ import java.util.TreeMap;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import javafx.application.Platform;
-import javafx.beans.binding.Bindings;
-import javafx.beans.binding.BooleanBinding;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.geometry.Insets;
@@ -25,6 +23,7 @@ import javafx.scene.control.SplitPane;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyCodeCombination;
 import javafx.scene.input.KeyCombination;
+import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
@@ -67,6 +66,7 @@ public final class MainWindow implements AutoCloseable {
     private final Label status = new Label("База не подключена");
     private final ProgressIndicator progress = new ProgressIndicator();
     private final SchemaTree schema = new SchemaTree();
+    private final ContextMenu schemaContextMenu = new ContextMenu();
     private Database displayedSchema;
     private final BackgroundTasks tasks = new BackgroundTasks(this::showError);
     private final QueryPane query = new QueryPane(tasks, status::setText, this::updateSchemaAfterSql);
@@ -80,20 +80,21 @@ public final class MainWindow implements AutoCloseable {
     }
 
     public void show() {
-        schema.setContextMenu(new ContextMenu(
-            createTableItem(),
-            nodeAction("Добавить столбец…", SchemaTree.Kind.TABLE, this::addColumn),
-            nodeAction("Удалить таблицу…", SchemaTree.Kind.TABLE, this::dropTable),
-            nodeAction("Создать индекс…", SchemaTree.Kind.TABLE, this::createIndex),
-            nodeAction("Добавить ограничение…", SchemaTree.Kind.TABLE, this::addConstraint),
-            nodeAction("Удалить индекс…", SchemaTree.Kind.INDEX, this::dropIndex),
-            nodeAction("Удалить ограничение…", SchemaTree.Kind.CONSTRAINT, this::dropConstraint),
-            nodeAction("Создать представление…", SchemaTree.Kind.VIEWS, this::createView),
-            nodeAction("Изменить представление…", SchemaTree.Kind.VIEW, this::alterView),
-            nodeAction("Удалить представление…", SchemaTree.Kind.VIEW, this::dropView),
-            nodeAction("Изменить столбец…", SchemaTree.Kind.COLUMN, this::alterColumn),
-            nodeAction("Переименовать столбец…", SchemaTree.Kind.COLUMN, this::renameColumn),
-            nodeAction("Удалить столбец…", SchemaTree.Kind.COLUMN, this::dropColumn)));
+        schema.setOnContextMenuRequested(event -> {
+            // Один переиспользуемый экземпляр: повторный show() переставляет меню, а не открывает дубль.
+            schemaContextMenu.getItems().setAll(contextMenuItems());
+            if (schemaContextMenu.getItems().isEmpty()) {
+                schemaContextMenu.hide();
+            } else {
+                schemaContextMenu.show(schema, event.getScreenX(), event.getScreenY());
+            }
+            event.consume();
+        });
+        schema.addEventFilter(MouseEvent.MOUSE_PRESSED, event -> {
+            if (event.isPrimaryButtonDown()) {
+                schemaContextMenu.hide();
+            }
+        });
 
         SplitPane split = new SplitPane(schema, query);
         split.setDividerPositions(0.28);
@@ -132,51 +133,42 @@ public final class MainWindow implements AutoCloseable {
 
         MenuItem refresh = item("Обновить", this::refresh);
         refresh.disableProperty().bind(unavailable);
-        MenuItem create = item("Создать таблицу…", this::newTable);
-        create.disableProperty().bind(tasks.busy().or(createTableAvailable.not()));
-        Menu schemaMenu = new Menu("Схема", null, refresh, create, new SeparatorMenuItem(),
-            nodeAction("Добавить столбец…", SchemaTree.Kind.TABLE, this::addColumn),
-            nodeAction("Удалить таблицу…", SchemaTree.Kind.TABLE, this::dropTable),
-            nodeAction("Создать индекс…", SchemaTree.Kind.TABLE, this::createIndex),
-            nodeAction("Добавить ограничение…", SchemaTree.Kind.TABLE, this::addConstraint),
-            nodeAction("Удалить индекс…", SchemaTree.Kind.INDEX, this::dropIndex),
-            nodeAction("Удалить ограничение…", SchemaTree.Kind.CONSTRAINT, this::dropConstraint),
-            new SeparatorMenuItem(),
-            nodeAction("Создать представление…", SchemaTree.Kind.VIEWS, this::createView),
-            nodeAction("Изменить представление…", SchemaTree.Kind.VIEW, this::alterView),
-            nodeAction("Удалить представление…", SchemaTree.Kind.VIEW, this::dropView),
-            new SeparatorMenuItem(),
-            nodeAction("Изменить столбец…", SchemaTree.Kind.COLUMN, this::alterColumn),
-            nodeAction("Переименовать столбец…", SchemaTree.Kind.COLUMN, this::renameColumn),
-            nodeAction("Удалить столбец…", SchemaTree.Kind.COLUMN, this::dropColumn));
-        return new MenuBar(file, schemaMenu);
+        return new MenuBar(file, new Menu("Схема", null, refresh));
     }
 
-    private MenuItem createTableItem() {
-        MenuItem menuItem = new MenuItem("Создать таблицу…");
-        menuItem.disableProperty().bind(tasks.busy().or(createTableAvailable.not())
-            .or(selectedKindIsNot(SchemaTree.Kind.SCHEMA)));
-        menuItem.setOnAction(event -> newTable());
-        return menuItem;
+    /** Действия контекстного меню, применимые к выбранному узлу дерева. */
+    private List<MenuItem> contextMenuItems() {
+        SchemaTree.Node node = schema.selectedNode();
+        if (node == null || tasks.busy().get()) {
+            return List.of();
+        }
+        return switch (node.kind()) {
+            case SCHEMA, TABLES -> createTableAvailable.get()
+                ? List.of(nodeItem("Создать таблицу…", node, target -> newTable(target.schemaName())))
+                : List.of();
+            case TABLE -> List.of(
+                nodeItem("Добавить столбец…", node, this::addColumn),
+                nodeItem("Создать индекс…", node, this::createIndex),
+                nodeItem("Добавить ограничение…", node, this::addConstraint),
+                nodeItem("Удалить таблицу…", node, this::dropTable));
+            case COLUMN -> List.of(
+                nodeItem("Изменить столбец…", node, this::alterColumn),
+                nodeItem("Переименовать столбец…", node, this::renameColumn),
+                nodeItem("Удалить столбец…", node, this::dropColumn));
+            case INDEX -> List.of(nodeItem("Удалить индекс…", node, this::dropIndex));
+            case CONSTRAINT -> List.of(nodeItem("Удалить ограничение…", node, this::dropConstraint));
+            case VIEWS -> List.of(nodeItem("Создать представление…", node, this::createView));
+            case VIEW -> List.of(
+                nodeItem("Изменить представление…", node, this::alterView),
+                nodeItem("Удалить представление…", node, this::dropView));
+            default -> List.of();
+        };
     }
 
-    private MenuItem nodeAction(String label, SchemaTree.Kind kind, Consumer<SchemaTree.Node> action) {
+    private MenuItem nodeItem(String label, SchemaTree.Node node, Consumer<SchemaTree.Node> action) {
         MenuItem menuItem = new MenuItem(label);
-        menuItem.disableProperty().bind(tasks.busy().or(createTableAvailable.not()).or(selectedKindIsNot(kind)));
-        menuItem.setOnAction(event -> {
-            SchemaTree.Node node = schema.selectedNode();
-            if (node != null && node.kind() == kind) {
-                action.accept(node);
-            }
-        });
+        menuItem.setOnAction(event -> action.accept(node));
         return menuItem;
-    }
-
-    private BooleanBinding selectedKindIsNot(SchemaTree.Kind kind) {
-        return Bindings.createBooleanBinding(() -> {
-            SchemaTree.Node node = schema.selectedNode();
-            return node == null || node.kind() != kind;
-        }, schema.selection());
     }
 
     private void open() {
@@ -278,14 +270,15 @@ public final class MainWindow implements AutoCloseable {
             }, ignored -> status.setText("DDL сохранён")));
     }
 
-    private void newTable() {
+    /** Таблица создаётся в схеме выбранного узла — в attached-базе так же, как в main. */
+    private void newTable(String schemaName) {
         var connection = this.connection.get();
         var service = connection.schema();
         var vocabulary = connection.vocabulary();
         tasks.submit(() -> new VocabularyDraft(vocabulary.availableTypes(), vocabulary.availableConstraintKinds()),
             data -> CreateTableDialog.show(stage, data.types(), data.kinds()).ifPresent(table ->
-                SchemaChangeFlow.run(stage, tasks, service, "Создание таблицы",
-                    () -> service.prepareCreateTable(table), applied(service))));
+                SchemaChangeFlow.run(stage, tasks, service, "Создание таблицы · " + schemaName,
+                    () -> service.prepareCreateTable(schemaName, table), applied(service))));
     }
 
     private void addColumn(SchemaTree.Node node) {
