@@ -53,3 +53,59 @@
 .dot-view { -fx-fill: #2e7d32; }
 .dot-index { -fx-fill: #ed6c02; }
 .dot-trigger { -fx-fill: #ad1457; }
+
+/* Маркеры узлов плана запроса: тип операции в карточке дерева. */
+.plan-dot-scan { -fx-fill: #e65100; }
+.plan-dot-search { -fx-fill: #2e7d32; }
+.plan-dot-service { -fx-fill: #9e9e9e; }
+.plan-dot-unknown { -fx-fill: #f9a825; }
+
+/* Дерево запроса: карточка узла над светлым полотном, отводы рисует план. */
+.plan-scroll {
+    -fx-background: white;
+    -fx-background-color: white;
+}
+
+.plan-graph {
+    -fx-background-color: white;
+}
+
+.plan-card {
+    -fx-background-color: white;
+    -fx-background-radius: 6;
+    -fx-border-color: #c9d4de;
+    -fx-border-radius: 6;
+    -fx-padding: 6 10;
+    -fx-cursor: hand;
+    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.12), 5, 0, 0, 1);
+}
+
+.plan-card:hover {
+    -fx-border-color: #90a7bb;
+}
+
+.plan-card-selected {
+    -fx-border-color: #2f6fb2;
+    -fx-border-width: 2;
+}
+
+/* Карточка текущего плана, у которой доступ отличается от запомненного. */
+.plan-card-changed {
+    -fx-background-color: #ffe3b3;
+}
+
+/* Окно исходного вывода: высота зафиксирована, чтобы низ панелей
+   в режиме сравнения не разъезжался. */
+.plan-raw {
+    -fx-pref-height: 96px;
+    -fx-min-height: 96px;
+    -fx-max-height: 96px;
+}
+
+.plan-op {
+    -fx-font-weight: bold;
+}
+
+.plan-dim {
+    -fx-text-fill: #5c6b79;
+}

@@ -12,6 +12,9 @@ import javafx.beans.property.ReadOnlyStringWrapper;
 import javafx.geometry.Insets;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
+import javafx.scene.control.SplitPane;
+import javafx.scene.control.Tab;
+import javafx.scene.control.TabPane;
 import javafx.scene.control.TableCell;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
@@ -20,12 +23,14 @@ import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
+import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import javafx.stage.Window;
 import org.databasebrowser.core.application.services.CsvService;
 import org.databasebrowser.core.application.services.SqlService;
 import org.databasebrowser.core.domain.error.CoreException;
 import org.databasebrowser.core.domain.export.CsvOptions;
+import org.databasebrowser.core.domain.plan.PlanNode;
 import org.databasebrowser.core.domain.sql.Row;
 import org.databasebrowser.core.domain.sql.SqlBatch;
 import org.databasebrowser.core.domain.sql.SqlCursor;
@@ -39,6 +44,18 @@ public final class QueryPane extends BorderPane {
 
     private final TextArea editor = new TextArea();
     private final TableView<Row> table = new TableView<>();
+    private final TabPane tabs = new TabPane();
+    private final Tab resultsTab = new Tab("Результат");
+    private final Tab planTab = new Tab("План");
+    private final PlanPane planPane;
+    private final PlanPane rememberedPane;
+    private final SplitPane planSplit = new SplitPane();
+    private final StackPane planArea = new StackPane();
+    private final Button rememberPlan = new Button("Запомнить план");
+    private final Button forgetPlan = new Button("Забыть план");
+    private final Label planSummary = new Label();
+    private List<PlanNode> lastPlan = List.of();
+    private List<PlanNode> remembered = List.of();
     private final Label position = new Label();
     private final Label errorPanel = new Label();
     private final ReadOnlyBooleanWrapper connected = new ReadOnlyBooleanWrapper();
@@ -61,6 +78,8 @@ public final class QueryPane extends BorderPane {
         this.tasks = tasks;
         this.status = status;
         this.refreshSchema = refreshSchema;
+        planPane = new PlanPane(status);
+        rememberedPane = new PlanPane(status);
 
         editor.setPromptText("Введите SQL");
         editor.setPrefRowCount(6);
@@ -98,10 +117,28 @@ public final class QueryPane extends BorderPane {
         cancel.disableProperty().bind(tasks.cancellable().not());
         cancel.setOnAction(event -> tasks.cancel());
 
+        resultsTab.setClosable(false);
+        planTab.setClosable(false);
+        resultsTab.setContent(table);
+        rememberPlan.setOnAction(event -> rememberPlan());
+        forgetPlan.setOnAction(event -> forgetPlan());
+        planSummary.setWrapText(true);
+        HBox planButtons = new HBox(8, rememberPlan, forgetPlan);
+        planButtons.setPadding(new Insets(2, 0, 6, 12));
+        VBox planToolbar = new VBox(2, planButtons, planSummary);
+        planToolbar.setPadding(new Insets(0, 0, 6, 0));
+        BorderPane planContent = new BorderPane();
+        planContent.setTop(planToolbar);
+        planContent.setCenter(planArea);
+        planTab.setContent(planContent);
+        tabs.getTabs().addAll(resultsTab, planTab);
+        layoutPlanArea();
+        updatePlanButtons();
+
         VBox top = new VBox(8, editor, new HBox(8, execute, explain, back, next, position, cancel), errorPanel);
         top.setPadding(new Insets(0, 0, 8, 0));
         setTop(top);
-        setCenter(table);
+        setCenter(tabs);
     }
 
     public void useConnection(SqlService sql) {
@@ -147,6 +184,7 @@ public final class QueryPane extends BorderPane {
         exportStatement = statement;
         SqlService service = sql;
         status.accept("Выполняется запрос…");
+        tabs.getSelectionModel().select(resultsTab);
         tasks.submitInterruptible(() -> service.execute(statement, QUERY_TIMEOUT), this::show, this::showError);
     }
 
@@ -162,8 +200,55 @@ public final class QueryPane extends BorderPane {
         status.accept("Строится план…");
         tasks.submitInterruptible(() -> service.explain(statement, QUERY_TIMEOUT, false), nodes -> {
             status.accept("План построен");
-            QueryPlanDialog.show(getScene().getWindow(), nodes);
+            lastPlan = nodes;
+            planPane.show(nodes, remembered.isEmpty() ? null : remembered);
+            summaryLine();
+            tabs.getSelectionModel().select(planTab);
+            updatePlanButtons();
         }, this::showError);
+    }
+
+    private void rememberPlan() {
+        remembered = lastPlan;
+        rememberedPane.show(remembered);
+        planPane.show(lastPlan, remembered);
+        layoutPlanArea();
+        summaryLine();
+        updatePlanButtons();
+        status.accept("План запомнен — карточки с другим типом доступа подсвечены");
+    }
+
+    private void forgetPlan() {
+        remembered = List.of();
+        rememberedPane.show(List.of());
+        planPane.show(lastPlan, null);
+        layoutPlanArea();
+        summaryLine();
+        updatePlanButtons();
+        status.accept("Сравнение сброшено");
+    }
+
+    private void summaryLine() {
+        String current = PlanPane.summarize(lastPlan);
+        if (!current.isEmpty() && !remembered.isEmpty()) {
+            planSummary.setText("Текущий: " + current + "   ·   Запомненный: " + PlanPane.summarize(remembered));
+        } else {
+            planSummary.setText(current);
+        }
+    }
+
+    private void layoutPlanArea() {
+        if (remembered.isEmpty()) {
+            planArea.getChildren().setAll(planPane);
+        } else {
+            planSplit.getItems().setAll(planPane, rememberedPane);
+            planArea.getChildren().setAll(planSplit);
+        }
+    }
+
+    private void updatePlanButtons() {
+        rememberPlan.setDisable(lastPlan.isEmpty());
+        forgetPlan.setDisable(remembered.isEmpty());
     }
 
     private void showError(Throwable failure) {
@@ -266,6 +351,13 @@ public final class QueryPane extends BorderPane {
         index = -1;
         position.setText("");
         errorPanel.setText("");
+        lastPlan = List.of();
+        remembered = List.of();
+        planPane.show(List.of());
+        rememberedPane.show(List.of());
+        layoutPlanArea();
+        summaryLine();
+        updatePlanButtons();
         table.getItems().clear();
         table.getColumns().clear();
         canBack.set(false);
