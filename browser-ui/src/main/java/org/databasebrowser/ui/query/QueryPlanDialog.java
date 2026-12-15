@@ -42,6 +42,7 @@ final class QueryPlanDialog {
         raw.setEditable(false);
         raw.setWrapText(true);
         raw.setPrefRowCount(3);
+        raw.getStyleClass().add("sql-text");
         var rawLabel = new Label("Исходный вывод EXPLAIN");
         rawLabel.setLabelFor(raw);
         tree.getSelectionModel().selectedItemProperty().addListener((property, previous, selected) ->

@@ -1,0 +1,54 @@
+/* Единая светлая тема: базовая Modena + один акцентный цвет. */
+.root {
+    -fx-accent: #2f6fb2;
+    -fx-focus-color: #2f6fb2;
+    -fx-faint-focus-color: #2f6fb222;
+    -fx-selection-bar: #2f6fb2;
+    -fx-selection-bar-non-focused: #a8c4de;
+    -fx-control-inner-background-alt: derive(-fx-control-inner-background, -4%);
+}
+
+/* Моноширинный шрифт для SQL: редактор, предпросмотры DDL, вывод EXPLAIN. */
+.sql-text {
+    -fx-font-family: "Consolas";
+    -fx-font-size: 13px;
+}
+
+/* Красная панель ошибок в SQL-панели. */
+.error-panel {
+    -fx-background-color: #fdecea;
+    -fx-background-radius: 4;
+    -fx-border-color: #f0b7b1;
+    -fx-border-radius: 4;
+    -fx-text-fill: #b3261e;
+    -fx-padding: 6 10;
+}
+
+/* Строка статуса: индикатор прогресса + текст. */
+.status-bar {
+    -fx-alignment: center-left;
+}
+
+.status-progress {
+    -fx-pref-width: 16px;
+    -fx-pref-height: 16px;
+    -fx-max-width: 16px;
+    -fx-max-height: 16px;
+}
+
+/* Ячейки таблицы результатов. */
+.null-value {
+    -fx-text-fill: #8a8a8a;
+    -fx-font-style: italic;
+}
+
+.number-value {
+    -fx-alignment: center-right;
+}
+
+/* Маркеры типов объектов в дереве схемы. */
+.dot-table { -fx-fill: #2f6fb2; }
+.dot-column { -fx-fill: #6f9dc7; }
+.dot-view { -fx-fill: #2e7d32; }
+.dot-index { -fx-fill: #ed6c02; }
+.dot-trigger { -fx-fill: #ad1457; }

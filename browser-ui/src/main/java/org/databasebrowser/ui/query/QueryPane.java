@@ -12,6 +12,7 @@ import javafx.beans.property.ReadOnlyStringWrapper;
 import javafx.geometry.Insets;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
+import javafx.scene.control.TableCell;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
 import javafx.scene.control.TextArea;
@@ -23,6 +24,8 @@ import javafx.scene.layout.VBox;
 import javafx.stage.Window;
 import org.databasebrowser.core.application.services.CsvService;
 import org.databasebrowser.core.application.services.SqlService;
+import org.databasebrowser.core.domain.error.CoreException;
+import org.databasebrowser.core.domain.export.CsvOptions;
 import org.databasebrowser.core.domain.sql.Row;
 import org.databasebrowser.core.domain.sql.SqlBatch;
 import org.databasebrowser.core.domain.sql.SqlCursor;
@@ -37,6 +40,7 @@ public final class QueryPane extends BorderPane {
     private final TextArea editor = new TextArea();
     private final TableView<Row> table = new TableView<>();
     private final Label position = new Label();
+    private final Label errorPanel = new Label();
     private final ReadOnlyBooleanWrapper connected = new ReadOnlyBooleanWrapper();
     private final ReadOnlyBooleanWrapper canBack = new ReadOnlyBooleanWrapper();
     private final ReadOnlyBooleanWrapper canForward = new ReadOnlyBooleanWrapper();
@@ -48,7 +52,7 @@ public final class QueryPane extends BorderPane {
     private SqlService sql;
     private SqlCursor cursor;
     private List<String> columns = List.of();
-    private SqlBatch batch = new SqlBatch(List.of(), true);
+    private String exportStatement;
     private final List<SqlBatch> batches = new ArrayList<>();
     private int index = -1;
     private int batchesLoaded;
@@ -60,7 +64,8 @@ public final class QueryPane extends BorderPane {
 
         editor.setPromptText("Введите SQL");
         editor.setPrefRowCount(6);
-        table.setPlaceholder(new Label("Результаты запроса"));
+        editor.getStyleClass().add("sql-text");
+        table.setPlaceholder(new Label("Выполните запрос"));
 
         Button execute = new Button("Выполнить");
         execute.disableProperty().bind(tasks.busy().or(connected.not()));
@@ -76,6 +81,11 @@ public final class QueryPane extends BorderPane {
         explain.disableProperty().bind(tasks.busy().or(connected.not()));
         explain.setOnAction(event -> explain());
 
+        errorPanel.setWrapText(true);
+        errorPanel.getStyleClass().add("error-panel");
+        errorPanel.visibleProperty().bind(errorPanel.textProperty().isNotEmpty());
+        errorPanel.managedProperty().bind(errorPanel.visibleProperty());
+
         Button back = new Button("Назад");
         back.disableProperty().bind(tasks.busy().or(canBack.not()));
         back.setOnAction(event -> back());
@@ -88,7 +98,7 @@ public final class QueryPane extends BorderPane {
         cancel.disableProperty().bind(tasks.cancellable().not());
         cancel.setOnAction(event -> tasks.cancel());
 
-        VBox top = new VBox(8, editor, new HBox(8, execute, explain, back, next, position, cancel));
+        VBox top = new VBox(8, editor, new HBox(8, execute, explain, back, next, position, cancel), errorPanel);
         top.setPadding(new Insets(0, 0, 8, 0));
         setTop(top);
         setCenter(table);
@@ -105,12 +115,25 @@ public final class QueryPane extends BorderPane {
     }
 
     public void exportCsv(Window owner, CsvService csv) {
-        Dialogs.saveFile(owner, "Сохранить CSV", "result.csv", "csv").ifPresent(file -> {
-            List<String> exportedColumns = columns;
-            SqlBatch exportedBatch = batch;
-            tasks.submitInterruptible(() -> csv.exportSelectedBatch(file.toPath(), exportedColumns, exportedBatch),
-                rows -> status.accept("Строк в CSV · " + rows));
-        });
+        String statement = exportStatement;
+        SqlService service = sql;
+        if (statement == null || service == null) {
+            status.accept("Выполните запрос");
+            return;
+        }
+
+        Dialogs.saveFile(owner, "Сохранить CSV", "result.csv", "csv").ifPresent(file ->
+            tasks.submitInterruptible(() -> csv.export(file.toPath(),
+                    service.execute(statement, QUERY_TIMEOUT), CsvOptions.defaults()),
+                rows -> {
+                    // Экспорт перезапустил запрос: ядро закрыло экранный курсор,
+                    // листать дальше нельзя — только перезапуск.
+                    if (cursor != null) {
+                        cursor = null;
+                        canForward.set(index < batches.size() - 1);
+                    }
+                    status.accept("Строк в CSV · " + rows);
+                }));
     }
 
     private void execute() {
@@ -121,9 +144,10 @@ public final class QueryPane extends BorderPane {
         }
 
         clear();
+        exportStatement = statement;
         SqlService service = sql;
         status.accept("Выполняется запрос…");
-        tasks.submitInterruptible(() -> service.execute(statement, QUERY_TIMEOUT), this::show);
+        tasks.submitInterruptible(() -> service.execute(statement, QUERY_TIMEOUT), this::show, this::showError);
     }
 
     private void explain() {
@@ -133,12 +157,18 @@ public final class QueryPane extends BorderPane {
             return;
         }
 
+        errorPanel.setText("");
         SqlService service = sql;
         status.accept("Строится план…");
         tasks.submitInterruptible(() -> service.explain(statement, QUERY_TIMEOUT, false), nodes -> {
             status.accept("План построен");
             QueryPlanDialog.show(getScene().getWindow(), nodes);
-        });
+        }, this::showError);
+    }
+
+    private void showError(Throwable failure) {
+        errorPanel.setText(failure instanceof CoreException e
+            ? e.getMessage() : "Не удалось выполнить операцию");
     }
 
     private void show(SqlCursor result) {
@@ -150,6 +180,24 @@ public final class QueryPane extends BorderPane {
             TableColumn<Row, String> column = new TableColumn<>(columns.get(i));
             column.setCellValueFactory(cell ->
                 new ReadOnlyStringWrapper(format(cell.getValue().valueAt(position))));
+            column.setCellFactory(list -> new TableCell<>() {
+                @Override
+                protected void updateItem(String item, boolean empty) {
+                    super.updateItem(item, empty);
+                    getStyleClass().removeAll("null-value", "number-value");
+                    if (empty || getTableRow() == null || getTableRow().getItem() == null) {
+                        setText(null);
+                        return;
+                    }
+                    Object value = getTableRow().getItem().valueAt(position);
+                    if (value == null) {
+                        getStyleClass().add("null-value");
+                    } else if (value instanceof Number) {
+                        getStyleClass().add("number-value");
+                    }
+                    setText(item);
+                }
+            });
             table.getColumns().add(column);
         }
         if (columns.isEmpty()) {
@@ -187,13 +235,12 @@ public final class QueryPane extends BorderPane {
                 cursor = null;
             }
             showAt(batches.size() - 1);
-        });
+        }, this::showError);
     }
 
     private void showAt(int target) {
         index = target;
         SqlBatch shown = batches.get(target);
-        batch = shown;
         table.getItems().setAll(shown.rows());
         exportAvailable.set(!columns.isEmpty());
         canBack.set(index > 0);
@@ -213,11 +260,12 @@ public final class QueryPane extends BorderPane {
     private void clear() {
         cursor = null;
         columns = List.of();
-        batch = new SqlBatch(List.of(), true);
+        exportStatement = null;
         batches.clear();
         batchesLoaded = 0;
         index = -1;
         position.setText("");
+        errorPanel.setText("");
         table.getItems().clear();
         table.getColumns().clear();
         canBack.set(false);

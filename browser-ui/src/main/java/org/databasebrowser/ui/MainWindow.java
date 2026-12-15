@@ -1,30 +1,42 @@
 package org.databasebrowser.ui;
 
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 import javafx.application.Platform;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.geometry.Insets;
 import javafx.scene.Scene;
+import javafx.scene.control.Button;
 import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.Label;
 import javafx.scene.control.Menu;
 import javafx.scene.control.MenuBar;
 import javafx.scene.control.MenuItem;
+import javafx.scene.control.ProgressIndicator;
 import javafx.scene.control.SeparatorMenuItem;
 import javafx.scene.control.SplitPane;
+import javafx.scene.control.ToolBar;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyCodeCombination;
 import javafx.scene.input.KeyCombination;
 import javafx.scene.layout.BorderPane;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.VBox;
 import javafx.stage.Stage;
 import org.databasebrowser.core.application.DatabaseServices;
 import org.databasebrowser.core.application.services.ConnectionService;
 import org.databasebrowser.core.application.services.CsvService;
 import org.databasebrowser.core.application.services.SchemaService;
+import org.databasebrowser.core.domain.DataType;
 import org.databasebrowser.core.domain.Database;
 import org.databasebrowser.core.domain.SchemaChangeDraft;
+import org.databasebrowser.core.domain.connections.ConnectionParam;
+import org.databasebrowser.core.domain.constraints.ConstraintKind;
 import org.databasebrowser.core.domain.error.CoreException;
+import org.databasebrowser.core.domain.error.OperationCancelledException;
 import org.databasebrowser.ui.common.BackgroundTasks;
 import org.databasebrowser.ui.common.Dialogs;
 import org.databasebrowser.ui.connection.ConnectionDialog;
@@ -39,6 +51,7 @@ public final class MainWindow implements AutoCloseable {
     private final ConnectionService connections;
     private final CsvService csv;
     private final Label status = new Label("База не подключена");
+    private final ProgressIndicator progress = new ProgressIndicator();
     private final SchemaTree schema = new SchemaTree();
     private Database displayedSchema;
     private final BackgroundTasks tasks = new BackgroundTasks(this::showError);
@@ -56,14 +69,29 @@ public final class MainWindow implements AutoCloseable {
         SplitPane split = new SplitPane(schema, query);
         split.setDividerPositions(0.28);
         BorderPane.setMargin(split, new Insets(10));
-        BorderPane.setMargin(status, new Insets(0, 10, 8, 10));
 
-        BorderPane root = new BorderPane(split, menus(), null, status, null);
+        progress.getStyleClass().add("status-progress");
+        progress.visibleProperty().bind(tasks.busy());
+        progress.managedProperty().bind(progress.visibleProperty());
+        HBox statusBar = new HBox(8, progress, status);
+        statusBar.getStyleClass().add("status-bar");
+        BorderPane.setMargin(statusBar, new Insets(0, 10, 8, 10));
+
+        BorderPane root = new BorderPane(split, new VBox(menus(), toolbar()), null, statusBar, null);
         stage.setTitle("Database Browser");
-        stage.setScene(new Scene(root, 1000, 650));
+        Scene scene = new Scene(root, 1000, 650);
+        scene.getStylesheets().add(MainWindow.class.getResource("/styles.css").toExternalForm());
+        stage.setScene(scene);
         stage.setMinWidth(690);
         stage.setMinHeight(440);
         stage.show();
+    }
+
+    private ToolBar toolbar() {
+        Button open = new Button("Открыть");
+        open.setOnAction(event -> open());
+        open.disableProperty().bind(tasks.busy().or(connection.isNotNull()));
+        return new ToolBar(open);
     }
 
     private MenuBar menus() {
@@ -75,7 +103,7 @@ public final class MainWindow implements AutoCloseable {
         disconnect.disableProperty().bind(unavailable);
         MenuItem ddl = item("Экспорт DDL…", this::exportDdl);
         ddl.disableProperty().bind(unavailable);
-        MenuItem csvFile = item("CSV текущей порции…", () -> query.exportCsv(stage, csv));
+        MenuItem csvFile = item("CSV результата запроса…", () -> query.exportCsv(stage, csv));
         csvFile.disableProperty().bind(tasks.busy().or(query.exportAvailable().not()));
         Menu file = new Menu("Файл", null, open, disconnect, new SeparatorMenuItem(), ddl, csvFile,
             new SeparatorMenuItem(), item("Выход", Platform::exit));
@@ -88,10 +116,19 @@ public final class MainWindow implements AutoCloseable {
     }
 
     private void open() {
-        ConnectionDialog.show(stage, connections).ifPresent(form -> {
-            status.setText("Подключение…");
-            tasks.submit(() -> open(form), this::showConnection);
-        });
+        tasks.submit(this::connectionParameters, parameters ->
+            ConnectionDialog.show(stage, parameters).ifPresent(form -> {
+                status.setText("Подключение…");
+                tasks.submit(() -> open(form), this::showConnection);
+            }));
+    }
+
+    private Map<String, List<ConnectionParam>> connectionParameters() {
+        Map<String, List<ConnectionParam>> byAdapter = new TreeMap<>();
+        for (String adapter : connections.availableAdapters()) {
+            byAdapter.put(adapter, connections.availableParams(adapter));
+        }
+        return byAdapter;
     }
 
     private OpenedConnection open(ConnectionForm form) {
@@ -115,6 +152,7 @@ public final class MainWindow implements AutoCloseable {
         query.useConnection(current.sql());
         showSchema(opened.snapshot());
         status.setText(current.adapterName());
+        stage.setTitle("Database Browser — " + current.displayName());
     }
 
     private void disconnect() {
@@ -129,6 +167,7 @@ public final class MainWindow implements AutoCloseable {
             displayedSchema = null;
             schema.clear();
             status.setText("База не подключена");
+            stage.setTitle("Database Browser");
         });
     }
 
@@ -179,9 +218,12 @@ public final class MainWindow implements AutoCloseable {
         var current = connection.get();
         var service = current.schema();
         var vocabulary = current.vocabulary();
-        CreateTableDialog.show(stage, vocabulary.availableTypes(), vocabulary.availableConstraintKinds(),
-            tasks, service::prepareCreateTable).ifPresent(draft -> applyTableDraft(service, draft));
+        tasks.submit(() -> new VocabularyDraft(vocabulary.availableTypes(), vocabulary.availableConstraintKinds()),
+            data -> CreateTableDialog.show(stage, data.types(), data.kinds(), tasks, service::prepareCreateTable)
+                .ifPresent(draft -> applyTableDraft(service, draft)));
     }
+
+    private record VocabularyDraft(List<DataType> types, List<ConstraintKind> kinds) {}
 
     private void applyTableDraft(SchemaService service, SchemaChangeDraft draft) {
         tasks.submit(() -> {
@@ -196,8 +238,15 @@ public final class MainWindow implements AutoCloseable {
     }
 
     private void showError(Throwable failure) {
-        status.setText(failure instanceof CoreException e
-            ? e.getMessage() : "Не удалось выполнить операцию");
+        if (failure instanceof OperationCancelledException e) {
+            status.setText(e.getMessage());
+            return;
+        }
+
+        String message = failure instanceof CoreException e
+            ? e.getMessage() : "Не удалось выполнить операцию";
+        status.setText(message);
+        Dialogs.error(stage, message);
     }
 
     private static MenuItem item(String label, Runnable action) {

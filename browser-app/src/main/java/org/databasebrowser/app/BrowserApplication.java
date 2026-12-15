@@ -33,7 +33,7 @@ public final class BrowserApplication extends Application {
             }
         } finally {
             if (connections != null) {
-                connections.close();
+                new Thread(connections::close, "connection-shutdown").start();
             }
         }
     }

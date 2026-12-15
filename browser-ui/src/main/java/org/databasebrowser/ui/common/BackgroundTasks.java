@@ -45,6 +45,10 @@ public final class BackgroundTasks implements AutoCloseable {
     }
 
     public <T> void submitInterruptible(Supplier<T> command, Consumer<T> done) {
+        submitInterruptible(command, done, error);
+    }
+
+    public <T> void submitInterruptible(Supplier<T> command, Consumer<T> done, Consumer<Throwable> failed) {
         var running = new AtomicReference<Thread>();
         var cancelled = new AtomicBoolean();
         submit(() -> {
@@ -57,7 +61,7 @@ public final class BackgroundTasks implements AutoCloseable {
             } finally {
                 running.set(null);
             }
-        }, done, error, () -> {
+        }, done, failed, () -> {
             cancelled.set(true);
             var active = running.get();
             if (active != null) {
