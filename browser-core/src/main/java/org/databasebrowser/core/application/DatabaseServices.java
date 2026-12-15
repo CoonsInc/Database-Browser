@@ -1,34 +1,27 @@
 package org.databasebrowser.core.application;
 
-import java.util.Objects;
+import org.databasebrowser.core.application.services.DatabaseSession;
 import org.databasebrowser.core.application.services.SchemaService;
-import org.databasebrowser.core.application.services.SqlCursorService;
 import org.databasebrowser.core.application.services.SqlService;
 import org.databasebrowser.core.application.services.VocabularyService;
-import org.databasebrowser.core.domain.error.SessionClosedException;
 import org.databasebrowser.core.port.AdapterProvider;
 import org.databasebrowser.core.port.TextFilePort;
 
 public final class DatabaseServices implements AutoCloseable {
     private final String displayName;
     private final String adapterName;
-    private final AdapterProvider provider;
+    private final DatabaseSession session;
     private final SqlService sql;
-    private final SqlCursorService cursors;
     private final SchemaService schema;
     private final VocabularyService vocabulary;
-    private volatile boolean closing;
-    private volatile boolean closed;
-    private boolean providerClosed;
 
     public DatabaseServices(String displayName, String adapterName, AdapterProvider provider, TextFilePort textFiles) {
         this.displayName = displayName;
         this.adapterName = adapterName;
-        this.provider = Objects.requireNonNull(provider);
-        cursors = new SqlCursorService(this);
-        sql = new SqlService(this, provider, cursors);
-        schema = new SchemaService(this, provider, textFiles);
-        vocabulary = new VocabularyService(this, provider);
+        session = new DatabaseSession(provider);
+        sql = new SqlService(session);
+        schema = new SchemaService(session, textFiles);
+        vocabulary = new VocabularyService(session);
     }
 
     public String displayName() {
@@ -39,9 +32,8 @@ public final class DatabaseServices implements AutoCloseable {
         return adapterName;
     }
 
-    public synchronized boolean checkConnection() {
-        checkOpen();
-        return provider.checkConnection();
+    public boolean checkConnection() {
+        return session.checkConnection();
     }
 
     public SqlService sql() {
@@ -56,56 +48,20 @@ public final class DatabaseServices implements AutoCloseable {
         return vocabulary;
     }
 
-    public synchronized boolean readOnly() {
-        checkOpen();
-        return provider.readOnly();
+    public boolean readOnly() {
+        return session.readOnly();
     }
 
     public boolean isClosing() {
-        return closing;
+        return session.isClosing();
     }
 
     public boolean isClosed() {
-        return closed;
-    }
-
-    public void checkOpen() {
-        if (closing) {
-            throw new SessionClosedException("Подключение закрывается или закрыто");
-        }
+        return session.isClosed();
     }
 
     @Override
     public void close() {
-        closing = true;
-        synchronized (this) {
-            if (closed) {
-                return;
-            }
-
-            RuntimeException failure = null;
-            try {
-                cursors.close();
-            } catch (RuntimeException e) {
-                failure = e;
-            }
-            if (!providerClosed) {
-                try {
-                    provider.close();
-                    providerClosed = true;
-                } catch (RuntimeException e) {
-                    if (failure == null) {
-                        failure = e;
-                    } else if (failure != e) {
-                        failure.addSuppressed(e);
-                    }
-                }
-            }
-
-            if (failure != null) {
-                throw failure;
-            }
-            closed = true;
-        }
+        session.close();
     }
 }
