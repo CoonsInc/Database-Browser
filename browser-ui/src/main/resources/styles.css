@@ -49,6 +49,7 @@
 /* Маркеры типов объектов в дереве схемы. */
 .dot-table { -fx-fill: #2f6fb2; }
 .dot-column { -fx-fill: #6f9dc7; }
+.dot-constraint { -fx-fill: #7b1fa2; }
 .dot-view { -fx-fill: #2e7d32; }
 .dot-index { -fx-fill: #ed6c02; }
 .dot-trigger { -fx-fill: #ad1457; }

@@ -3,9 +3,6 @@ package org.databasebrowser.ui.schema;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
-import java.util.function.Function;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
 import javafx.beans.binding.Bindings;
 import javafx.collections.FXCollections;
 import javafx.event.ActionEvent;
@@ -25,7 +22,6 @@ import javafx.scene.layout.VBox;
 import javafx.stage.Window;
 import org.databasebrowser.core.domain.Constraint;
 import org.databasebrowser.core.domain.DataType;
-import org.databasebrowser.core.domain.SchemaChangeDraft;
 import org.databasebrowser.core.domain.Table;
 import org.databasebrowser.core.domain.constraints.ColumnsDetail;
 import org.databasebrowser.core.domain.constraints.ConstraintKind;
@@ -34,16 +30,14 @@ import org.databasebrowser.core.domain.constraints.ExpressionConstraintKind;
 import org.databasebrowser.core.domain.constraints.ReferenceConstraintKind;
 import org.databasebrowser.core.domain.constraints.ExpressionDetail;
 import org.databasebrowser.core.domain.constraints.ReferenceDetail;
-import org.databasebrowser.core.domain.error.CoreException;
-import org.databasebrowser.ui.common.BackgroundTasks;
 import org.databasebrowser.ui.common.Dialogs;
 
 public final class CreateTableDialog {
     private CreateTableDialog() {}
 
-    public static Optional<SchemaChangeDraft> show(Window owner, List<DataType> types, List<ConstraintKind> kinds,
-        BackgroundTasks tasks, Function<Table, SchemaChangeDraft> prepare) {
-        Dialog<SchemaChangeDraft> dialog = new Dialog<>();
+    /** Собирает описание таблицы; подготовку DDL и предпросмотр делает {@link SchemaChangeFlow}. */
+    public static Optional<Table> show(Window owner, List<DataType> types, List<ConstraintKind> kinds) {
+        Dialog<Table> dialog = new Dialog<>();
         dialog.initOwner(owner);
         dialog.setTitle("Создать таблицу");
         dialog.setResizable(true);
@@ -88,49 +82,27 @@ public final class CreateTableDialog {
         VBox form = new VBox(10, name, scroll, add, kind, addConstraint, constraints, removeConstraint, error);
         form.setPrefWidth(590);
         form.setPadding(new Insets(10));
-        form.disableProperty().bind(tasks.busy());
         var pane = dialog.getDialogPane();
         pane.setContent(form);
 
-        ButtonType preview = new ButtonType("Предпросмотр", ButtonBar.ButtonData.OK_DONE);
-        pane.getButtonTypes().addAll(preview, ButtonType.CANCEL);
-        dialog.setResultConverter(button -> null);
-        var submit = pane.lookupButton(preview);
-        submit.disableProperty().bind(tasks.busy());
+        ButtonType next = new ButtonType("Предпросмотр", ButtonBar.ButtonData.OK_DONE);
+        pane.getButtonTypes().addAll(next, ButtonType.CANCEL);
+        dialog.setResultConverter(button ->
+            next.equals(button) ? draft(name.getText(), columns, constraints.getItems()) : null);
+        var submit = pane.lookupButton(next);
         submit.addEventFilter(ActionEvent.ACTION, event -> {
-            event.consume();
             if (name.getText().isBlank()) {
                 error.setText("Укажите имя таблицы.");
                 name.requestFocus();
+                event.consume();
                 return;
             }
             if (columnInputs(columns).stream().anyMatch(column -> column.columnName().isBlank())) {
                 error.setText("Укажите имя каждого столбца.");
-                return;
+                event.consume();
             }
-            error.setText("");
-            Table table = draft(name.getText(), columns, constraints.getItems());
-            tasks.submit(() -> prepare.apply(table), draft -> {
-                if (dialog.isShowing() && confirm(pane.getScene().getWindow(), draft)) {
-                    dialog.setResult(draft);
-                }
-            }, failure -> {
-                if (dialog.isShowing()) {
-                    error.setText(failure instanceof CoreException e
-                        ? e.getMessage() : "Не удалось подготовить SQL.");
-                    dialog.getDialogPane().getScene().getWindow().sizeToScene();
-                }
-            });
         });
         return dialog.showAndWait();
-    }
-
-    private static boolean confirm(Window owner, SchemaChangeDraft draft) {
-        String messages = Stream.concat(draft.warnings().stream(), draft.errors().stream())
-            .collect(Collectors.joining("\n"));
-        var apply = new ButtonType("Применить", ButtonBar.ButtonData.OK_DONE);
-        return Dialogs.preview(owner, "Изменение схемы", messages, draft.ddl(),
-            draft.blocked() ? ButtonType.OK : apply) && !draft.blocked();
     }
 
     private static void addColumn(VBox columns, List<DataType> types) {

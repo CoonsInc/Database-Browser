@@ -35,4 +35,20 @@ final class ColumnInput extends HBox {
         return new Column(columnName(), type.getValue(), !notNull.isSelected(), null);
     }
 
+    void setName(String value) {
+        name.setText(value);
+    }
+
+    void lockName() {
+        name.setEditable(false);
+    }
+
+    void selectType(String typeName) {
+        type.getItems().stream().filter(candidate -> candidate.name().equals(typeName))
+            .findFirst().ifPresent(type::setValue);
+    }
+
+    void setNotNull(boolean value) {
+        notNull.setSelected(value);
+    }
 }

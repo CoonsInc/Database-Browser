@@ -3,7 +3,11 @@ package org.databasebrowser.ui;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.function.Consumer;
+import java.util.stream.Collectors;
 import javafx.application.Platform;
+import javafx.beans.binding.Bindings;
+import javafx.beans.binding.BooleanBinding;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.geometry.Insets;
@@ -11,6 +15,7 @@ import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
+import javafx.scene.control.ContextMenu;
 import javafx.scene.control.Label;
 import javafx.scene.control.Menu;
 import javafx.scene.control.MenuBar;
@@ -27,23 +32,31 @@ import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
 import javafx.stage.Stage;
 import org.databasebrowser.core.application.DatabaseServices;
+import org.databasebrowser.core.application.schema.Dependencies;
 import org.databasebrowser.core.application.services.ConnectionService;
 import org.databasebrowser.core.application.services.CsvService;
 import org.databasebrowser.core.application.services.SchemaService;
+import org.databasebrowser.core.domain.Column;
 import org.databasebrowser.core.domain.DataType;
 import org.databasebrowser.core.domain.Database;
-import org.databasebrowser.core.domain.SchemaChangeDraft;
 import org.databasebrowser.core.domain.connections.ConnectionParam;
 import org.databasebrowser.core.domain.constraints.ConstraintKind;
 import org.databasebrowser.core.domain.error.CoreException;
 import org.databasebrowser.core.domain.error.OperationCancelledException;
+import org.databasebrowser.core.domain.schema.ObjectKind;
+import org.databasebrowser.core.domain.schema.SchemaObjectRef;
 import org.databasebrowser.ui.common.BackgroundTasks;
 import org.databasebrowser.ui.common.Dialogs;
 import org.databasebrowser.ui.connection.ConnectionDialog;
 import org.databasebrowser.ui.connection.ConnectionForm;
 import org.databasebrowser.ui.connection.OpenedConnection;
 import org.databasebrowser.ui.query.QueryPane;
+import org.databasebrowser.ui.schema.AddColumnDialog;
+import org.databasebrowser.ui.schema.AlterColumnDialog;
 import org.databasebrowser.ui.schema.CreateTableDialog;
+import org.databasebrowser.ui.schema.DropConfirmDialog;
+import org.databasebrowser.ui.schema.RenameColumnDialog;
+import org.databasebrowser.ui.schema.SchemaChangeFlow;
 import org.databasebrowser.ui.schema.SchemaTree;
 
 public final class MainWindow implements AutoCloseable {
@@ -66,6 +79,14 @@ public final class MainWindow implements AutoCloseable {
     }
 
     public void show() {
+        schema.setContextMenu(new ContextMenu(
+            createTableItem(),
+            nodeAction("Добавить столбец…", SchemaTree.Kind.TABLE, this::addColumn),
+            nodeAction("Удалить таблицу…", SchemaTree.Kind.TABLE, this::dropTable),
+            nodeAction("Изменить столбец…", SchemaTree.Kind.COLUMN, this::alterColumn),
+            nodeAction("Переименовать столбец…", SchemaTree.Kind.COLUMN, this::renameColumn),
+            nodeAction("Удалить столбец…", SchemaTree.Kind.COLUMN, this::dropColumn)));
+
         SplitPane split = new SplitPane(schema, query);
         split.setDividerPositions(0.28);
         BorderPane.setMargin(split, new Insets(10));
@@ -112,7 +133,40 @@ public final class MainWindow implements AutoCloseable {
         refresh.disableProperty().bind(unavailable);
         MenuItem create = item("Создать таблицу…", this::newTable);
         create.disableProperty().bind(tasks.busy().or(createTableAvailable.not()));
-        return new MenuBar(file, new Menu("Схема", null, refresh, create));
+        Menu schemaMenu = new Menu("Схема", null, refresh, create, new SeparatorMenuItem(),
+            nodeAction("Добавить столбец…", SchemaTree.Kind.TABLE, this::addColumn),
+            nodeAction("Удалить таблицу…", SchemaTree.Kind.TABLE, this::dropTable), new SeparatorMenuItem(),
+            nodeAction("Изменить столбец…", SchemaTree.Kind.COLUMN, this::alterColumn),
+            nodeAction("Переименовать столбец…", SchemaTree.Kind.COLUMN, this::renameColumn),
+            nodeAction("Удалить столбец…", SchemaTree.Kind.COLUMN, this::dropColumn));
+        return new MenuBar(file, schemaMenu);
+    }
+
+    private MenuItem createTableItem() {
+        MenuItem menuItem = new MenuItem("Создать таблицу…");
+        menuItem.disableProperty().bind(tasks.busy().or(createTableAvailable.not())
+            .or(selectedKindIsNot(SchemaTree.Kind.SCHEMA)));
+        menuItem.setOnAction(event -> newTable());
+        return menuItem;
+    }
+
+    private MenuItem nodeAction(String label, SchemaTree.Kind kind, Consumer<SchemaTree.Node> action) {
+        MenuItem menuItem = new MenuItem(label);
+        menuItem.disableProperty().bind(tasks.busy().or(createTableAvailable.not()).or(selectedKindIsNot(kind)));
+        menuItem.setOnAction(event -> {
+            SchemaTree.Node node = schema.selectedNode();
+            if (node != null && node.kind() == kind) {
+                action.accept(node);
+            }
+        });
+        return menuItem;
+    }
+
+    private BooleanBinding selectedKindIsNot(SchemaTree.Kind kind) {
+        return Bindings.createBooleanBinding(() -> {
+            SchemaTree.Node node = schema.selectedNode();
+            return node == null || node.kind() != kind;
+        }, schema.selection());
     }
 
     private void open() {
@@ -215,27 +269,101 @@ public final class MainWindow implements AutoCloseable {
     }
 
     private void newTable() {
-        var current = connection.get();
-        var service = current.schema();
-        var vocabulary = current.vocabulary();
+        var connection = this.connection.get();
+        var service = connection.schema();
+        var vocabulary = connection.vocabulary();
         tasks.submit(() -> new VocabularyDraft(vocabulary.availableTypes(), vocabulary.availableConstraintKinds()),
-            data -> CreateTableDialog.show(stage, data.types(), data.kinds(), tasks, service::prepareCreateTable)
-                .ifPresent(draft -> applyTableDraft(service, draft)));
+            data -> CreateTableDialog.show(stage, data.types(), data.kinds()).ifPresent(table ->
+                SchemaChangeFlow.run(stage, tasks, service, "Создание таблицы",
+                    () -> service.prepareCreateTable(table), applied(service))));
     }
 
-    private record VocabularyDraft(List<DataType> types, List<ConstraintKind> kinds) {}
+    private void addColumn(SchemaTree.Node node) {
+        var connection = this.connection.get();
+        var service = connection.schema();
+        var vocabulary = connection.vocabulary();
+        var table = node.table();
+        var existing = table.columns().stream().map(Column::name).toList();
+        tasks.submit(vocabulary::availableTypes, types -> AddColumnDialog.show(stage, types, existing, table.name())
+            .ifPresent(column -> SchemaChangeFlow.run(stage, tasks, service, "Добавление столбца",
+                () -> service.prepareAddColumn(node.schemaName(), table.name(), column), applied(service))));
+    }
 
-    private void applyTableDraft(SchemaService service, SchemaChangeDraft draft) {
-        tasks.submit(() -> {
-            service.applyChange(draft);
-            return service.readSchema();
-        }, database -> {
+    private void alterColumn(SchemaTree.Node node) {
+        var connection = this.connection.get();
+        var service = connection.schema();
+        var vocabulary = connection.vocabulary();
+        var table = node.table();
+        var current = node.column();
+        tasks.submit(vocabulary::availableTypes, types -> AlterColumnDialog.show(stage, types, current, table.name())
+            .ifPresent(updated -> SchemaChangeFlow.run(stage, tasks, service, "Изменение столбца",
+                () -> service.prepareAlterColumn(node.schemaName(), table.name(), current.name(), updated),
+                applied(service))));
+    }
+
+    private void renameColumn(SchemaTree.Node node) {
+        var service = connection.get().schema();
+        var table = node.table();
+        var current = node.column();
+        RenameColumnDialog.show(stage, current.name()).ifPresent(newName ->
+            SchemaChangeFlow.run(stage, tasks, service, "Переименование столбца",
+                () -> service.prepareRenameColumn(node.schemaName(), table.name(), current.name(), newName),
+                applied(service)));
+    }
+
+    private void dropColumn(SchemaTree.Node node) {
+        var service = connection.get().schema();
+        var table = node.table();
+        var column = node.column();
+        if (!DropConfirmDialog.confirm(stage,
+            "Удалить столбец «" + column.name() + "» из таблицы «" + table.name() + "»?")) {
+            return;
+        }
+        SchemaChangeFlow.run(stage, tasks, service, "Удаление столбца",
+            () -> service.prepareDropColumn(node.schemaName(), table.name(), column.name()), applied(service));
+    }
+
+    private void dropTable(SchemaTree.Node node) {
+        var service = connection.get().schema();
+        var schemaName = node.schemaName();
+        var table = node.label();
+        if (!DropConfirmDialog.confirm(stage, "Удалить таблицу «" + table + "»?")) {
+            return;
+        }
+        SchemaChangeFlow.run(stage, tasks, service, "Удаление таблицы",
+            () -> dependencyNotes(service.findDependencies(new SchemaObjectRef(schemaName, ObjectKind.TABLE, table))),
+            () -> service.prepareDropTable(schemaName, table), applied(service));
+    }
+
+    /** Обновить дерево и статус, если подключение за время задачи не поменяли. */
+    private Consumer<Database> applied(SchemaService service) {
+        return database -> {
             if (connection.get() != null && connection.get().schema() == service) {
                 showSchema(database);
                 status.setText("Схема изменена");
             }
-        });
+        };
     }
+
+    private static String dependencyNotes(Dependencies dependencies) {
+        StringBuilder text = new StringBuilder();
+        appendReferences(text, "Зависит от: ", dependencies.requires());
+        appendReferences(text, "Используется в: ", dependencies.usedBy());
+        return text.toString();
+    }
+
+    private static void appendReferences(StringBuilder text, String caption, List<SchemaObjectRef> references) {
+        if (!references.isEmpty()) {
+            if (!text.isEmpty()) {
+                text.append('\n');
+            }
+            text.append(caption).append(references.stream()
+                .map(reference -> reference.kind() + " " + reference.schema() + "." + reference.name())
+                .collect(Collectors.joining(", ")));
+        }
+    }
+
+    private record VocabularyDraft(List<DataType> types, List<ConstraintKind> kinds) {}
 
     private void showError(Throwable failure) {
         if (failure instanceof OperationCancelledException e) {
