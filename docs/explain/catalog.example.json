@@ -1,0 +1,62 @@
+{
+  "schemaVersion": "2.0",
+  "dbmsRegistry": {
+    "demo": {
+      "name": "DemoDB",
+      "url": "https://demo.example/",
+      "versionSchemeId": "semver"
+    }
+  },
+  "categories": {
+    "scan": { "name": "Сканирование", "description": "Чтение записей из источника данных.", "parentId": null },
+    "range": { "name": "Сканирование диапазона", "description": "Чтение записей в пределах заданных границ ключа.", "parentId": "scan" }
+  },
+  "nodes": {
+    "demo.plan.range": {
+      "dbms": "demo",
+      "representation": "query-plan",
+      "level": "physical",
+      "role": "leaf",
+      "properties": [
+        { "name": "table", "description": "Имя таблицы.", "type": "string", "required": true },
+        { "name": "range", "description": "Полуоткрытый интервал ключей.", "type": "range", "required": true }
+      ],
+      "deprecated": false,
+      "canonicalName": "WindowRead",
+      "aliases": ["BoundedRead"],
+      "description": "Читает строки, ключи которых входят в заданный диапазон.",
+      "categoryId": "range",
+      "applicability": [
+        { "fromInclusive": "2.0.0", "untilExclusive": "3.0.0" }
+      ],
+      "sources": [
+        { "kind": "documentation", "url": "https://demo.example/docs/2/window-read" }
+      ],
+      "examples": [
+        { "version": "2.4.0", "format": "text", "fragment": "WindowRead orders [100, 200)" }
+      ]
+    },
+    "demo.vm.advance": {
+      "dbms": "demo",
+      "representation": "vm-listing",
+      "level": "bytecode",
+      "role": "not_applicable",
+      "properties": [
+        { "name": "cursor", "description": "Номер курсора.", "type": "integer", "required": true },
+        { "name": "limit", "description": "Исключающая верхняя граница ключа.", "type": "integer", "required": false }
+      ],
+      "deprecated": true,
+      "deprecationNote": "С версии 2.4.0 инструкция сохранена для совместимости со старыми программами.",
+      "canonicalName": "StepWithin",
+      "description": "Сдвигает курсор на одну запись и проверяет верхнюю границу диапазона.",
+      "categoryId": "range",
+      "applicability": [{ "exact": "2.4.0" }],
+      "sources": [
+        { "kind": "source_code", "url": "https://demo.example/src/v2.4.0/vm.c#L120" }
+      ],
+      "examples": [
+        { "version": "2.4.0", "format": "tabular", "fragment": "07  StepWithin  cursor=1  limit=200" }
+      ]
+    }
+  }
+}
