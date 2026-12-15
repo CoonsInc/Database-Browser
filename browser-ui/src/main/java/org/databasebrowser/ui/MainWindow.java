@@ -12,7 +12,6 @@ import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.geometry.Insets;
 import javafx.scene.Scene;
-import javafx.scene.control.Button;
 import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.ContextMenu;
@@ -23,7 +22,6 @@ import javafx.scene.control.MenuItem;
 import javafx.scene.control.ProgressIndicator;
 import javafx.scene.control.SeparatorMenuItem;
 import javafx.scene.control.SplitPane;
-import javafx.scene.control.ToolBar;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyCodeCombination;
 import javafx.scene.input.KeyCombination;
@@ -108,7 +106,7 @@ public final class MainWindow implements AutoCloseable {
         statusBar.getStyleClass().add("status-bar");
         BorderPane.setMargin(statusBar, new Insets(0, 10, 8, 10));
 
-        BorderPane root = new BorderPane(split, new VBox(menus(), toolbar()), null, statusBar, null);
+        BorderPane root = new BorderPane(split, menus(), null, statusBar, null);
         stage.setTitle("Database Browser");
         Scene scene = new Scene(root, 1000, 650);
         scene.getStylesheets().add(MainWindow.class.getResource("/styles.css").toExternalForm());
@@ -116,13 +114,6 @@ public final class MainWindow implements AutoCloseable {
         stage.setMinWidth(690);
         stage.setMinHeight(440);
         stage.show();
-    }
-
-    private ToolBar toolbar() {
-        Button open = new Button("Открыть");
-        open.setOnAction(event -> open());
-        open.disableProperty().bind(tasks.busy().or(connection.isNotNull()));
-        return new ToolBar(open);
     }
 
     private MenuBar menus() {

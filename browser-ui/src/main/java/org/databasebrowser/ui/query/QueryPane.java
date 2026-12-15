@@ -53,7 +53,6 @@ public final class QueryPane extends BorderPane {
     private final StackPane planArea = new StackPane();
     private final Button rememberPlan = new Button("Запомнить план");
     private final Button forgetPlan = new Button("Забыть план");
-    private final Label planSummary = new Label();
     private List<PlanNode> lastPlan = List.of();
     private List<PlanNode> remembered = List.of();
     private final Label position = new Label();
@@ -122,20 +121,19 @@ public final class QueryPane extends BorderPane {
         resultsTab.setContent(table);
         rememberPlan.setOnAction(event -> rememberPlan());
         forgetPlan.setOnAction(event -> forgetPlan());
-        planSummary.setWrapText(true);
         HBox planButtons = new HBox(8, rememberPlan, forgetPlan);
-        planButtons.setPadding(new Insets(2, 0, 6, 12));
-        VBox planToolbar = new VBox(2, planButtons, planSummary);
-        planToolbar.setPadding(new Insets(0, 0, 6, 0));
+        planButtons.setPadding(new Insets(4, 0, 8, 12));
         BorderPane planContent = new BorderPane();
-        planContent.setTop(planToolbar);
+        planContent.setTop(planButtons);
         planContent.setCenter(planArea);
         planTab.setContent(planContent);
         tabs.getTabs().addAll(resultsTab, planTab);
         layoutPlanArea();
         updatePlanButtons();
 
-        VBox top = new VBox(8, editor, new HBox(8, execute, explain, back, next, position, cancel), errorPanel);
+        HBox buttons = new HBox(8, execute, explain, back, next, cancel, position);
+        buttons.setPadding(new Insets(0, 0, 0, 12));
+        VBox top = new VBox(8, editor, buttons, errorPanel);
         top.setPadding(new Insets(0, 0, 8, 0));
         setTop(top);
         setCenter(tabs);
@@ -202,7 +200,6 @@ public final class QueryPane extends BorderPane {
             status.accept("План построен");
             lastPlan = nodes;
             planPane.show(nodes, remembered.isEmpty() ? null : remembered);
-            summaryLine();
             tabs.getSelectionModel().select(planTab);
             updatePlanButtons();
         }, this::showError);
@@ -213,7 +210,6 @@ public final class QueryPane extends BorderPane {
         rememberedPane.show(remembered);
         planPane.show(lastPlan, remembered);
         layoutPlanArea();
-        summaryLine();
         updatePlanButtons();
         status.accept("План запомнен — карточки с другим типом доступа подсвечены");
     }
@@ -223,18 +219,8 @@ public final class QueryPane extends BorderPane {
         rememberedPane.show(List.of());
         planPane.show(lastPlan, null);
         layoutPlanArea();
-        summaryLine();
         updatePlanButtons();
         status.accept("Сравнение сброшено");
-    }
-
-    private void summaryLine() {
-        String current = PlanPane.summarize(lastPlan);
-        if (!current.isEmpty() && !remembered.isEmpty()) {
-            planSummary.setText("Текущий: " + current + "   ·   Запомненный: " + PlanPane.summarize(remembered));
-        } else {
-            planSummary.setText(current);
-        }
     }
 
     private void layoutPlanArea() {
@@ -356,7 +342,6 @@ public final class QueryPane extends BorderPane {
         planPane.show(List.of());
         rememberedPane.show(List.of());
         layoutPlanArea();
-        summaryLine();
         updatePlanButtons();
         table.getItems().clear();
         table.getColumns().clear();

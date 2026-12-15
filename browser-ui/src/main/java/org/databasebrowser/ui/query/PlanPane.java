@@ -125,24 +125,6 @@ final class PlanPane extends BorderPane {
         setCenter(plan.isEmpty() ? placeholder : scroll);
     }
 
-    /** Сводка «Полных переборов: … » для подписи над деревом. */
-    static String summarize(List<PlanNode> plan) {
-        List<PlanNode> flat = new ArrayList<>();
-        flatten(plan, flat);
-        if (flat.isEmpty()) {
-            return "";
-        }
-        long scans = flat.stream().filter(ScanNode.class::isInstance).count();
-        long searches = flat.stream().filter(SearchNode.class::isInstance).count();
-        long services = flat.stream()
-            .filter(node -> node instanceof SortNode || node instanceof GroupNode)
-            .count();
-        String text = "Полных переборов: " + scans
-            + " · Поисков по индексу: " + searches
-            + " · Сортировок/группировок: " + services;
-        return scans > 0 ? text + " · возможно, не хватает индекса" : text;
-    }
-
     private View buildView(PlanNode node, List<PlanNode> flat, List<PlanNode> other, AtomicInteger cursor) {
         Row row = rowFor(node, differsAt(flat, other, cursor.getAndIncrement()));
         View view = new View(row, cardFor(row));
@@ -188,8 +170,8 @@ final class PlanPane extends BorderPane {
             return new Row(node, "группировка", "", "",
                     serviceNote("подготовка группировки", group.method()), "plan-dot-service", changed);
         }
-        // UnknownNode: исходную строку показываем прямо в карточке.
-        return new Row(node, "неизвестный узел", "", "", node.raw(), "plan-dot-unknown", changed);
+        // UnknownNode: без заголовка — адаптер не опознал доступ, показываем сырую строку как есть.
+        return new Row(node, "", node.raw(), "", "", "plan-dot-unknown", changed);
     }
 
     private static String accessText(AccessPath path, boolean scan) {
@@ -226,9 +208,11 @@ final class PlanPane extends BorderPane {
     private static VBox cardFor(Row row) {
         Text dot = new Text("●");
         dot.getStyleClass().add(row.marker());
-        Label operation = new Label(row.operation());
-        operation.getStyleClass().add("plan-op");
-        HBox head = new HBox(6, dot, operation);
+        boolean named = !row.operation().isEmpty();
+        Label title = new Label(named ? row.operation() : row.detail());
+        title.getStyleClass().add(named ? "plan-op" : "plan-dim");
+        title.setWrapText(true);
+        HBox head = new HBox(6, dot, title);
         head.setAlignment(Pos.CENTER_LEFT);
 
         VBox card = new VBox(2, head);
@@ -236,7 +220,9 @@ final class PlanPane extends BorderPane {
         if (row.changed()) {
             card.getStyleClass().add("plan-card-changed");
         }
-        addLine(card, row.detail());
+        if (named) {
+            addLine(card, row.detail());
+        }
         addLine(card, row.condition());
         addLine(card, row.note());
         card.setPrefWidth(CARD_WIDTH);
