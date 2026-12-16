@@ -2,6 +2,7 @@ package org.databasebrowser.core.application.services;
 
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Objects;
 import java.util.OptionalLong;
 import java.util.function.Supplier;
 import org.databasebrowser.core.domain.error.InvalidInputException;
@@ -60,41 +61,51 @@ public final class QueryResult implements AutoCloseable {
             return cached.batch();
         }
 
-        SqlBatch batch;
         if (index < loaded) {
-            batch = java.util.Objects.requireNonNull(disk).read(index);
-        } else {
-            if (failure != null) {
-                throw failure;
+            var batch = Objects.requireNonNull(disk).read(index);
+            if (failure == null) {
+                cache(index, batch);
             }
-            try {
-                batch = source.fetch(pageSize);
-            } catch (RuntimeException e) {
-                // Курсор мог закрыться. Нельзя экспортировать обрывок как полный результат.
-                failure = e;
-                throw e;
-            }
+            return batch;
+        }
+        if (failure != null) {
+            throw failure;
+        }
+        try {
+            var batch = source instanceof SqlCursorService cursor
+                ? cursor.fetchPage(pageSize) : source.fetch(pageSize);
+            cache(index, batch);
             loaded++;
             complete = batch.complete();
+            return batch;
+        } catch (RuntimeException e) {
+            // Источник уже мог продвинуться. Повторное чтение пропустило бы страницу.
+            failure = e;
+            throw e;
         }
-        long size = estimate(batch);
-        memory.put(index, new Page(batch, size));
-        bytes += size;
-        trim();
-        return batch;
     }
 
-    private void trim() {
-        while (bytes > budget) {
+    private void cache(int index, SqlBatch batch) {
+        long size = estimate(batch);
+        if (size > budget) {
+            spill(index, batch);
+            return;
+        }
+        while (bytes > budget - size) {
             var oldest = memory.entrySet().iterator().next();
-            if (disk == null) {
-                disk = storageFactory.get();
-            }
-            int index = oldest.getKey();
-            if (!disk.contains(index)) {
-                disk.write(index, oldest.getValue().batch());
-            }
-            bytes -= memory.remove(index).bytes();
+            spill(oldest.getKey(), oldest.getValue().batch());
+            bytes -= memory.remove(oldest.getKey()).bytes();
+        }
+        memory.put(index, new Page(batch, size));
+        bytes += size;
+    }
+
+    private void spill(int index, SqlBatch batch) {
+        if (disk == null) {
+            disk = storageFactory.get();
+        }
+        if (!disk.contains(index)) {
+            disk.write(index, batch);
         }
     }
 

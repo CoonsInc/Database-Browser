@@ -8,12 +8,79 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.databasebrowser.core.application.services.QueryResult;
+import org.databasebrowser.core.domain.error.FileAccessException;
+import org.databasebrowser.core.domain.error.OperationCancelledException;
 import org.databasebrowser.core.domain.sql.Row;
 import org.databasebrowser.core.domain.sql.SqlBatch;
 import org.databasebrowser.core.domain.sql.SqlCursor;
+import org.databasebrowser.core.port.ResultStorage;
 import org.junit.jupiter.api.Test;
 
 class QueryResultTest {
+    @Test
+    void interruptedDiskReadDoesNotInvalidateOtherPages() {
+        try (var result = new QueryResult(numbers(new AtomicInteger()), 1, 0, TemporaryResultStorage::new)) {
+            result.page(0);
+            result.page(1);
+            Thread.currentThread().interrupt();
+            try {
+                assertThrows(OperationCancelledException.class, () -> result.page(0));
+            } finally {
+                Thread.interrupted();
+            }
+            assertEquals(BigDecimal.ONE, result.page(1).rows().get(0).valueAt(0));
+            try (var export = result.exportCursor()) {
+                assertEquals(BigDecimal.ZERO, export.fetch(1).rows().get(0).valueAt(0));
+                assertTrue(export.fetch(1).complete());
+            }
+        }
+    }
+
+    @Test
+    void failedEvictionKeepsExistingPagesAndNeverAdvancesPastTheFailure() {
+        var reads = new AtomicInteger();
+        var full = new ResultStorage() {
+            @Override
+            public boolean contains(int index) { return false; }
+
+            @Override
+            public void write(int index, SqlBatch batch) { throw new FileAccessException("Нет места"); }
+
+            @Override
+            public SqlBatch read(int index) { return fail("Страница не записана"); }
+
+            @Override
+            public void close() {}
+        };
+        try (var result = new QueryResult(numbers(reads), 1, 300, () -> full)) {
+            var first = result.page(0);
+            assertThrows(FileAccessException.class, () -> result.page(1));
+            assertSame(first, result.page(0));
+            assertThrows(FileAccessException.class, () -> result.page(1));
+            try (var export = result.exportCursor()) {
+                assertFalse(export.fetch(1).complete());
+                assertThrows(FileAccessException.class, () -> export.fetch(1));
+            }
+            assertEquals(2, reads.get());
+        }
+    }
+
+    private static SqlCursor numbers(AtomicInteger reads) {
+        return new SqlCursor() {
+            @Override
+            public List<String> columns() { return List.of("id"); }
+
+            @Override
+            public SqlBatch fetch(int size) {
+                int n = reads.getAndIncrement();
+                return new SqlBatch(List.of(new Row(List.of(BigDecimal.valueOf(n)))), n == 1);
+            }
+
+            @Override
+            public void close() {}
+        };
+    }
+
     @Test
     void exportsTwiceAndReadsEvictedPagesWithoutReplayingSql() {
         var reads = new AtomicInteger();

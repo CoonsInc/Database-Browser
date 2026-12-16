@@ -143,7 +143,11 @@ public final class MainWindow implements AutoCloseable {
             return List.of();
         }
         return switch (node.kind()) {
-            case SCHEMA, TABLES -> createTableAvailable.get()
+            case SCHEMA -> createTableAvailable.get()
+                ? List.of(nodeItem("Создать таблицу…", node, target -> newTable(target.schemaName())),
+                    nodeItem("Создать представление…", node, this::createView))
+                : List.of();
+            case TABLES -> createTableAvailable.get()
                 ? List.of(nodeItem("Создать таблицу…", node, target -> newTable(target.schemaName())))
                 : List.of();
             case TABLE -> List.of(
@@ -157,7 +161,9 @@ public final class MainWindow implements AutoCloseable {
                 nodeItem("Удалить столбец…", node, this::dropColumn));
             case INDEX -> List.of(nodeItem("Удалить индекс…", node, this::dropIndex));
             case CONSTRAINT -> List.of(nodeItem("Удалить ограничение…", node, this::dropConstraint));
-            case VIEWS -> List.of(nodeItem("Создать представление…", node, this::createView));
+            case VIEWS -> createTableAvailable.get()
+                ? List.of(nodeItem("Создать представление…", node, this::createView))
+                : List.of();
             case VIEW -> List.of(
                 nodeItem("Изменить представление…", node, this::alterView),
                 nodeItem("Удалить представление…", node, this::dropView));

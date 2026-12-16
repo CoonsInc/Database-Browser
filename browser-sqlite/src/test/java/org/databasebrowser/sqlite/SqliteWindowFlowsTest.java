@@ -26,6 +26,7 @@ import org.databasebrowser.core.domain.columns.DefaultValue;
 import org.databasebrowser.core.domain.columns.GeneratedValue;
 import org.databasebrowser.core.domain.connections.ConnectionParam;
 import org.databasebrowser.core.domain.connections.ConnectionValue;
+import org.databasebrowser.core.domain.error.ConflictException;
 import org.databasebrowser.core.domain.error.OperationCancelledException;
 import org.databasebrowser.core.domain.error.SessionClosedException;
 import org.databasebrowser.core.domain.error.SqlExecutionException;
@@ -50,6 +51,22 @@ class SqliteWindowFlowsTest {
 
     @TempDir
     Path folder;
+
+    @Test
+    void replacedCursorCannotSilentlyTruncateAnExport() {
+        var timeout = Duration.ofSeconds(5);
+        try (var browser = browser(); var connection = memory(browser);
+             var result = connection.sql().executePaged("SELECT 1 UNION ALL SELECT 2", timeout, 1)) {
+            assertFalse(result.page(0).complete());
+            try (var next = connection.sql().execute("SELECT 3", timeout);
+                 var export = result.exportCursor()) {
+                assertFalse(export.fetch(1).complete());
+                assertThrows(ConflictException.class, () -> export.fetch(1));
+                assertThrows(ConflictException.class, () -> result.page(1));
+                assertEquals(BigDecimal.valueOf(3), next.fetch(1).rows().get(0).valueAt(0));
+            }
+        }
+    }
 
     @Test
     void pagedExecutionPreservesMetadataAndDoesNotRepeatWritesOnExport() {

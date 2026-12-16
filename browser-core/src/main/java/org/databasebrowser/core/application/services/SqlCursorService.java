@@ -2,6 +2,7 @@ package org.databasebrowser.core.application.services;
 
 import java.util.List;
 import java.util.OptionalLong;
+import org.databasebrowser.core.domain.error.ConflictException;
 import org.databasebrowser.core.domain.error.InvalidInputException;
 import org.databasebrowser.core.domain.sql.SqlBatch;
 import org.databasebrowser.core.domain.sql.SqlCursor;
@@ -27,11 +28,22 @@ public final class SqlCursorService implements SqlCursor {
 
     @Override
     public SqlBatch fetch(int size) {
+        return fetch(size, false);
+    }
+
+    SqlBatch fetchPage(int size) {
+        return fetch(size, true);
+    }
+
+    private SqlBatch fetch(int size, boolean requireActive) {
         if (size < 1) {
             throw new InvalidInputException("Размер порции должен быть положительным");
         }
         return session.execute(adapter -> {
             if (!session.isCurrent(this)) {
+                if (requireActive) {
+                    throw new ConflictException("Курсор закрыт до завершения чтения результата");
+                }
                 return new SqlBatch(List.of(), true);
             }
             SqlBatch batch;

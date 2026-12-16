@@ -1,40 +1,32 @@
 package org.databasebrowser.io.cache;
 
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.math.BigDecimal;
-import java.nio.channels.Channels;
-import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.StandardOpenOption;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
 import org.databasebrowser.core.domain.error.FileAccessException;
+import org.databasebrowser.core.domain.error.OperationCancelledException;
 import org.databasebrowser.core.domain.sql.Row;
 import org.databasebrowser.core.domain.sql.SqlBatch;
 import org.databasebrowser.core.port.ResultStorage;
 
 public final class TemporaryResultStorage implements ResultStorage {
     private final Map<Integer, Long> offsets = new HashMap<>();
-    private final FileChannel file;
-    private final DataOutputStream out;
-    private final DataInputStream in;
+    // Отмена закрывает только поток текущей операции, остальные страницы остаются доступны.
+    private final Path path;
 
     public TemporaryResultStorage() {
         try {
-            var path = Files.createTempFile("db-result-", ".tmp");
-            try {
-                file = FileChannel.open(path, StandardOpenOption.READ, StandardOpenOption.WRITE,
-                    StandardOpenOption.DELETE_ON_CLOSE);
-            } catch (IOException e) {
-                Files.deleteIfExists(path);
-                throw e;
-            }
-            out = new DataOutputStream(new java.io.BufferedOutputStream(Channels.newOutputStream(file)));
-            in = new DataInputStream(Channels.newInputStream(file));
+            path = Files.createTempFile("db-result-", ".tmp");
         } catch (IOException e) {
             throw new FileAccessException("Не удалось создать временный файл результата");
         }
@@ -47,26 +39,28 @@ public final class TemporaryResultStorage implements ResultStorage {
 
     @Override
     public void write(int index, SqlBatch page) {
+        // Курсор уже продвинулся. Завершаем запись страницы даже при отмене экспорта.
         try {
-            long start = file.size();
-            file.position(start);
-            out.writeBoolean(page.complete());
-            out.writeInt(page.rows().size());
-            for (var row : page.rows()) {
-                var values = row.values();
-                out.writeInt(values.size());
-                for (var value : values) {
-                    writeValue(value);
+            long start = Files.size(path);
+            try (var out = new DataOutputStream(new BufferedOutputStream(
+                    new FileOutputStream(path.toFile(), true)))) {
+                out.writeBoolean(page.complete());
+                out.writeInt(page.rows().size());
+                for (var row : page.rows()) {
+                    var values = row.values();
+                    out.writeInt(values.size());
+                    for (var value : values) {
+                        writeValue(out, value);
+                    }
                 }
             }
-            out.flush();
             offsets.put(index, start);
         } catch (IOException e) {
             throw new FileAccessException("Не удалось сохранить страницу результата на диск");
         }
     }
 
-    private void writeValue(Object value) throws IOException {
+    private static void writeValue(DataOutputStream out, Object value) throws IOException {
         if (value == null) {
             out.writeByte(0);
         } else if (value instanceof byte[] data) {
@@ -85,24 +79,27 @@ public final class TemporaryResultStorage implements ResultStorage {
 
     @Override
     public SqlBatch read(int index) {
-        try {
-            file.position(offsets.get(index));
+        checkCancelled();
+        try (var in = new DataInputStream(new BufferedInputStream(Files.newInputStream(path)))) {
+            in.skipNBytes(offsets.get(index));
             boolean complete = in.readBoolean();
             var rows = new ArrayList<Row>();
             for (int n = in.readInt(); n > 0; n--) {
+                checkCancelled();
                 var values = new ArrayList<Object>();
                 for (int i = in.readInt(); i > 0; i--) {
-                    values.add(readValue());
+                    values.add(readValue(in));
                 }
                 rows.add(new Row(values));
             }
             return new SqlBatch(rows, complete);
         } catch (IOException e) {
+            checkCancelled();
             throw new FileAccessException("Не удалось прочитать страницу результата с диска");
         }
     }
 
-    private Object readValue() throws IOException {
+    private static Object readValue(DataInputStream in) throws IOException {
         int tag = in.readUnsignedByte();
         if (tag == 0) {
             return null;
@@ -117,12 +114,19 @@ public final class TemporaryResultStorage implements ResultStorage {
         };
     }
 
+    private static void checkCancelled() {
+        if (Thread.currentThread().isInterrupted()) {
+            throw new OperationCancelledException("Операция отменена");
+        }
+    }
+
     @Override
     public void close() {
         try {
-            file.close();
+            Files.deleteIfExists(path);
+            offsets.clear();
         } catch (IOException e) {
-            throw new FileAccessException("Не удалось закрыть временный файл результата");
+            throw new FileAccessException("Не удалось удалить временный файл результата");
         }
     }
 }
