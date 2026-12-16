@@ -8,10 +8,16 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.databasebrowser.core.application.services.CsvService;
+import org.databasebrowser.core.application.services.QueryResult;
 import org.databasebrowser.core.domain.error.OperationCancelledException;
+import org.databasebrowser.core.domain.export.CsvOptions;
 import org.databasebrowser.core.domain.sql.Row;
 import org.databasebrowser.core.domain.sql.SqlBatch;
+import org.databasebrowser.core.domain.sql.SqlCursor;
+import org.databasebrowser.io.cache.TemporaryResultStorage;
 import org.databasebrowser.io.csv.CsvFiles;
 import org.databasebrowser.io.file.LocalTextFiles;
 import org.junit.jupiter.api.Test;
@@ -20,6 +26,46 @@ import org.junit.jupiter.api.io.TempDir;
 class ExportFilesTest {
     @TempDir
     Path folder;
+
+    @Test
+    void cancellingDuringFetchKeepsThePageAndAllowsFullReExport() throws Exception {
+        Path target = Files.writeString(folder.resolve("result.csv"), "previous");
+        var csv = new CsvService(new CsvFiles());
+        var cancelled = new AtomicBoolean();
+        var reads = new AtomicInteger();
+        var source = new SqlCursor() {
+            @Override
+            public List<String> columns() {
+                return List.of("id");
+            }
+
+            @Override
+            public SqlBatch fetch(int size) {
+                int id = reads.incrementAndGet();
+                if (id == 2) {
+                    cancelled.set(true);
+                }
+                return new SqlBatch(List.of(new Row(List.of(BigDecimal.valueOf(id)))), id == 3);
+            }
+
+            @Override
+            public void close() {}
+        };
+
+        try (var result = new QueryResult(source, 1, 0, TemporaryResultStorage::new)) {
+            result.page(0);
+            assertThrows(OperationCancelledException.class, () ->
+                csv.export(target, result.exportCursor(), CsvOptions.defaults(), cancelled::get));
+            assertEquals("previous", Files.readString(target));
+            assertEquals(2, reads.get());
+            assertEquals(BigDecimal.valueOf(2), result.page(1).rows().get(0).valueAt(0));
+            assertEquals(BigDecimal.ONE, result.page(0).rows().get(0).valueAt(0));
+
+            assertEquals(3, csv.export(target, result.exportCursor(), CsvOptions.defaults()));
+            assertEquals("id\r\n1\r\n2\r\n3\r\n", Files.readString(target));
+            assertEquals(3, reads.get());
+        }
+    }
 
     @Test
     void writesCurrentPageAsUtf8Csv() throws Exception {
@@ -37,7 +83,7 @@ class ExportFilesTest {
         Path target = Files.writeString(folder.resolve("result.csv"), "previous");
         var csv = new CsvService(new CsvFiles());
         var page = new SqlBatch(List.of(new Row(List.of("one")), new Row(List.of("two"))), true);
-        var source = new org.databasebrowser.core.domain.sql.SqlCursor() {
+        var source = new SqlCursor() {
             @Override
             public List<String> columns() {
                 return List.of("column");
@@ -54,7 +100,7 @@ class ExportFilesTest {
         };
         try {
             assertThrows(OperationCancelledException.class,
-                () -> csv.export(target, source, org.databasebrowser.core.domain.export.CsvOptions.defaults()));
+                () -> csv.export(target, source, CsvOptions.defaults()));
         } finally {
             Thread.interrupted();
         }

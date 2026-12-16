@@ -26,6 +26,7 @@ import org.databasebrowser.core.domain.columns.DefaultValue;
 import org.databasebrowser.core.domain.columns.GeneratedValue;
 import org.databasebrowser.core.domain.connections.ConnectionParam;
 import org.databasebrowser.core.domain.connections.ConnectionValue;
+import org.databasebrowser.core.domain.error.ConflictException;
 import org.databasebrowser.core.domain.error.OperationCancelledException;
 import org.databasebrowser.core.domain.error.SessionClosedException;
 import org.databasebrowser.core.domain.error.SqlExecutionException;
@@ -50,6 +51,50 @@ class SqliteWindowFlowsTest {
 
     @TempDir
     Path folder;
+
+    @Test
+    void replacedCursorCannotSilentlyTruncateAnExport() {
+        var timeout = Duration.ofSeconds(5);
+        try (var browser = browser(); var connection = memory(browser);
+             var result = connection.sql().executePaged("SELECT 1 UNION ALL SELECT 2", timeout, 1)) {
+            assertFalse(result.page(0).complete());
+            try (var next = connection.sql().execute("SELECT 3", timeout);
+                 var export = result.exportCursor()) {
+                assertFalse(export.fetch(1).complete());
+                assertThrows(ConflictException.class, () -> export.fetch(1));
+                assertThrows(ConflictException.class, () -> result.page(1));
+                assertEquals(BigDecimal.valueOf(3), next.fetch(1).rows().get(0).valueAt(0));
+            }
+        }
+    }
+
+    @Test
+    void pagedExecutionPreservesMetadataAndDoesNotRepeatWritesOnExport() {
+        try (var browser = browser(); var connection = memory(browser)) {
+            var sql = connection.sql();
+            var timeout = Duration.ofSeconds(5);
+            execute(connection, "CREATE TABLE sample(id INTEGER)");
+            try (var insert = sql.executePaged("INSERT INTO sample VALUES (?)", timeout, 1, 10)) {
+                assertTrue(insert.columns().isEmpty());
+                assertEquals(1L, insert.rowsAffected().orElseThrow());
+            }
+            try (var result = sql.executePaged("INSERT INTO sample VALUES (?), (?) RETURNING id",
+                    timeout, 1, 20, 30)) {
+                assertEquals(List.of("id"), result.columns());
+                assertFalse(result.page(0).complete());
+                for (int pass = 0; pass < 2; pass++) {
+                    try (var export = result.exportCursor()) {
+                        assertEquals(BigDecimal.valueOf(20), export.fetch(1).rows().get(0).valueAt(0));
+                        assertEquals(BigDecimal.valueOf(30), export.fetch(1).rows().get(0).valueAt(0));
+                    }
+                }
+                assertTrue(result.page(1).complete());
+                assertEquals(BigDecimal.valueOf(20), result.page(0).rows().get(0).valueAt(0));
+            }
+            assertEquals(BigDecimal.valueOf(3), execute(connection, "SELECT count(*) FROM sample")
+                .rows().get(0).valueAt(0));
+        }
+    }
 
     @Test
     void opensFileAndReadOnlyConnectionAndReleasesThemOnShutdown() throws Exception {

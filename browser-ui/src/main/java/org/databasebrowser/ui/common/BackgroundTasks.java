@@ -4,7 +4,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import javafx.beans.property.ReadOnlyBooleanProperty;
 import javafx.beans.property.ReadOnlyBooleanWrapper;
@@ -44,7 +46,18 @@ public final class BackgroundTasks implements AutoCloseable {
         submit(command, done, failed, null);
     }
 
+    /** Даёт текущей порции SQLite дочитаться до проверки флага отмены. */
+    public <T> void submitCancellable(Function<BooleanSupplier, T> command, Consumer<T> done,
+        Consumer<Throwable> failed) {
+        var cancelled = new AtomicBoolean();
+        submit(() -> command.apply(cancelled::get), done, failed, () -> cancelled.set(true));
+    }
+
     public <T> void submitInterruptible(Supplier<T> command, Consumer<T> done) {
+        submitInterruptible(command, done, error);
+    }
+
+    public <T> void submitInterruptible(Supplier<T> command, Consumer<T> done, Consumer<Throwable> failed) {
         var running = new AtomicReference<Thread>();
         var cancelled = new AtomicBoolean();
         submit(() -> {
@@ -57,7 +70,7 @@ public final class BackgroundTasks implements AutoCloseable {
             } finally {
                 running.set(null);
             }
-        }, done, error, () -> {
+        }, done, failed, () -> {
             cancelled.set(true);
             var active = running.get();
             if (active != null) {

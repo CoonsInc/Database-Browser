@@ -23,7 +23,6 @@ import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 import javafx.stage.FileChooser;
 import javafx.stage.Window;
-import org.databasebrowser.core.application.services.ConnectionService;
 import org.databasebrowser.core.domain.connections.ConnectionParam;
 import org.databasebrowser.core.domain.connections.ConnectionParamType;
 import org.databasebrowser.core.domain.connections.ConnectionValue;
@@ -31,13 +30,12 @@ import org.databasebrowser.core.domain.connections.ConnectionValue;
 public final class ConnectionDialog {
     private ConnectionDialog() {}
 
-    public static Optional<ConnectionForm> show(Window owner, ConnectionService connections) {
+    public static Optional<ConnectionForm> show(Window owner, Map<String, List<ConnectionParam>> parameters) {
         Dialog<ConnectionForm> dialog = new Dialog<>();
         dialog.initOwner(owner);
         dialog.setTitle("Подключение к базе");
 
-        var adapters = new ChoiceBox<>(FXCollections.observableArrayList(connections.availableAdapters().stream()
-            .sorted().toList()));
+        var adapters = new ChoiceBox<>(FXCollections.observableArrayList(parameters.keySet()));
         TextField name = new TextField();
         name.setPromptText("Имя подключения");
 
@@ -49,7 +47,7 @@ public final class ConnectionDialog {
             fields.getChildren().clear();
             inputs.clear();
             if (selected != null) {
-                for (ConnectionParam parameter : connections.availableParams(selected)) {
+                for (ConnectionParam parameter : parameters.getOrDefault(selected, List.of())) {
                     addField(fields, inputs, parameter, owner);
                 }
             }
@@ -75,10 +73,34 @@ public final class ConnectionDialog {
                     values.add(new ConnectionValue(parameter.name(), value));
                 }
             });
-            String displayName = name.getText().isBlank() ? adapter : name.getText();
+            String displayName = name.getText().isBlank()
+                ? databaseName(adapter, values, parameters) : name.getText();
             return new ConnectionForm(adapter, displayName, List.copyOf(values));
         });
         return dialog.showAndWait();
+    }
+
+    /** Имя подключения по умолчанию: файл базы (для файловых адаптеров), иначе имя адаптера. */
+    private static String databaseName(String adapter, List<ConnectionValue> values,
+        Map<String, List<ConnectionParam>> parameters) {
+        var paths = parameters.getOrDefault(adapter, List.of()).stream()
+            .filter(parameter -> parameter.type() == ConnectionParamType.PATH)
+            .map(ConnectionParam::name).toList();
+        return values.stream()
+            .filter(value -> paths.contains(value.name()) && !value.value().isBlank())
+            .map(ConnectionValue::value)
+            .findFirst()
+            .map(ConnectionDialog::fileName)
+            .orElse(adapter);
+    }
+
+    private static String fileName(String path) {
+        try {
+            var file = java.nio.file.Path.of(path).getFileName();
+            return file != null ? file.toString() : path;
+        } catch (RuntimeException invalidPath) {
+            return path;
+        }
     }
 
     private static void addField(GridPane grid, Map<ConnectionParam, Supplier<String>> inputs,

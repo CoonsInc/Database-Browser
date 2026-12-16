@@ -4,6 +4,7 @@ import java.io.File;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.function.Function;
+import javafx.scene.control.Alert;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.Dialog;
 import javafx.scene.control.TextArea;
@@ -13,6 +14,14 @@ import javafx.util.StringConverter;
 
 public final class Dialogs {
     private Dialogs() {}
+
+    public static void error(Window owner, String message) {
+        Alert alert = new Alert(Alert.AlertType.ERROR);
+        alert.initOwner(owner);
+        alert.setTitle("Ошибка");
+        alert.setHeaderText(message);
+        alert.showAndWait();
+    }
 
     public static boolean preview(Window owner, String title, String message, String text, ButtonType action) {
         Dialog<ButtonType> dialog = new Dialog<>();
@@ -24,6 +33,7 @@ public final class Dialogs {
         TextArea content = new TextArea(text);
         content.setEditable(false);
         content.setPrefSize(660, 360);
+        content.getStyleClass().add("sql-text");
         dialog.getDialogPane().setContent(content);
 
         dialog.getDialogPane().getButtonTypes().add(action);

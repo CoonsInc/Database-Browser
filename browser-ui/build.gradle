@@ -3,7 +3,9 @@ plugins {
     id 'org.openjfx.javafxplugin'
 }
 
-dependencies { api project(':browser-core') }
+dependencies {
+    api project(':browser-core')
+}
 
 javafx {
     modules = ['javafx.controls']

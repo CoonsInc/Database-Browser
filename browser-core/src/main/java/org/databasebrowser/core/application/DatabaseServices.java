@@ -1,10 +1,12 @@
 package org.databasebrowser.core.application;
 
+import java.util.function.Supplier;
 import org.databasebrowser.core.application.services.DatabaseSession;
 import org.databasebrowser.core.application.services.SchemaService;
 import org.databasebrowser.core.application.services.SqlService;
 import org.databasebrowser.core.application.services.VocabularyService;
 import org.databasebrowser.core.port.AdapterProvider;
+import org.databasebrowser.core.port.ResultStorage;
 import org.databasebrowser.core.port.TextFilePort;
 
 public final class DatabaseServices implements AutoCloseable {
@@ -16,10 +18,15 @@ public final class DatabaseServices implements AutoCloseable {
     private final VocabularyService vocabulary;
 
     public DatabaseServices(String displayName, String adapterName, AdapterProvider provider, TextFilePort textFiles) {
+        this(displayName, adapterName, provider, textFiles, ResultStorage::unavailable);
+    }
+
+    public DatabaseServices(String displayName, String adapterName, AdapterProvider provider,
+        TextFilePort textFiles, Supplier<ResultStorage> storageFactory) {
         this.displayName = displayName;
         this.adapterName = adapterName;
         session = new DatabaseSession(provider);
-        sql = new SqlService(session);
+        sql = new SqlService(session, storageFactory);
         schema = new SchemaService(session, textFiles);
         vocabulary = new VocabularyService(session);
     }

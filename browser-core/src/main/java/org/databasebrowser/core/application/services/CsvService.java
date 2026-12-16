@@ -3,6 +3,7 @@ package org.databasebrowser.core.application.services;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.BooleanSupplier;
 import org.databasebrowser.core.domain.error.AdapterFailureException;
 import org.databasebrowser.core.domain.error.CoreException;
 import org.databasebrowser.core.domain.error.InvalidInputException;
@@ -25,14 +26,18 @@ public final class CsvService {
     }
 
     public long export(Path target, SqlCursor source, CsvOptions options) {
-        try (var rows = new CsvRows(source)) {
+        return export(target, source, options, () -> false);
+    }
+
+    public long export(Path target, SqlCursor source, CsvOptions options, BooleanSupplier cancelled) {
+        try (var rows = new CsvRows(source, cancelled)) {
             if (target == null || options == null || options.charset() == null || options.nullText() == null
                 || options.batchSize() < 1 || options.delimiter() == '"' || options.delimiter() == '\r'
                 || options.delimiter() == '\n' || options.delimiter() == '\0') {
                 throw new InvalidInputException("Недопустимые параметры CSV");
             }
 
-            return files.export(target, rows, options);
+            return files.export(target, rows, options, cancelled);
         } catch (CoreException error) {
             throw error;
         } catch (RuntimeException error) {
@@ -70,10 +75,12 @@ public final class CsvService {
         private static final int MAX_BATCH = 10_000;
 
         private final SqlCursor source;
+        private final BooleanSupplier cancelled;
         private List<String> columns;
         private boolean closed;
 
-        CsvRows(SqlCursor source) {
+        CsvRows(SqlCursor source, BooleanSupplier cancelled) {
+            this.cancelled = Objects.requireNonNull(cancelled);
             this.source = Objects.requireNonNull(source);
         }
 
@@ -85,11 +92,15 @@ public final class CsvService {
             return columns;
         }
 
-        @Override
-        public SqlBatch fetch(int size) {
-            if (Thread.currentThread().isInterrupted()) {
+        private void checkCancellation() {
+            if (cancelled.getAsBoolean() || Thread.currentThread().isInterrupted()) {
                 throw new OperationCancelledException("Экспорт отменён");
             }
+        }
+
+        @Override
+        public SqlBatch fetch(int size) {
+            checkCancellation();
             if (size < 1) {
                 throw new InvalidInputException("Размер порции должен быть положительным");
             }
@@ -99,6 +110,7 @@ public final class CsvService {
 
             int requested = Math.min(size, MAX_BATCH);
             var batch = source.fetch(requested);
+            checkCancellation();
             if (batch == null || batch.rows().size() > requested || batch.rows().isEmpty() && !batch.complete()
                 || batch.rows().stream().anyMatch(row -> row.values().size() != columns().size())) {
                 throw new InvalidInputException("Некорректная порция CSV");
