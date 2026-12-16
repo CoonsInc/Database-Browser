@@ -52,6 +52,34 @@ class SqliteWindowFlowsTest {
     Path folder;
 
     @Test
+    void pagedExecutionPreservesMetadataAndDoesNotRepeatWritesOnExport() {
+        try (var browser = browser(); var connection = memory(browser)) {
+            var sql = connection.sql();
+            var timeout = Duration.ofSeconds(5);
+            execute(connection, "CREATE TABLE sample(id INTEGER)");
+            try (var insert = sql.executePaged("INSERT INTO sample VALUES (?)", timeout, 1, 10)) {
+                assertTrue(insert.columns().isEmpty());
+                assertEquals(1L, insert.rowsAffected().orElseThrow());
+            }
+            try (var result = sql.executePaged("INSERT INTO sample VALUES (?), (?) RETURNING id",
+                    timeout, 1, 20, 30)) {
+                assertEquals(List.of("id"), result.columns());
+                assertFalse(result.page(0).complete());
+                for (int pass = 0; pass < 2; pass++) {
+                    try (var export = result.exportCursor()) {
+                        assertEquals(BigDecimal.valueOf(20), export.fetch(1).rows().get(0).valueAt(0));
+                        assertEquals(BigDecimal.valueOf(30), export.fetch(1).rows().get(0).valueAt(0));
+                    }
+                }
+                assertTrue(result.page(1).complete());
+                assertEquals(BigDecimal.valueOf(20), result.page(0).rows().get(0).valueAt(0));
+            }
+            assertEquals(BigDecimal.valueOf(3), execute(connection, "SELECT count(*) FROM sample")
+                .rows().get(0).valueAt(0));
+        }
+    }
+
+    @Test
     void opensFileAndReadOnlyConnectionAndReleasesThemOnShutdown() throws Exception {
         Path path = folder.resolve("проект #2026%.sqlite");
         var browser = browser();

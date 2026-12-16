@@ -6,6 +6,7 @@ import javafx.stage.Stage;
 import org.databasebrowser.core.application.services.ConnectionService;
 import org.databasebrowser.core.application.services.CsvService;
 import org.databasebrowser.core.port.AdapterFactory;
+import org.databasebrowser.io.cache.TemporaryResultStorage;
 import org.databasebrowser.io.csv.CsvFiles;
 import org.databasebrowser.io.file.LocalTextFiles;
 import org.databasebrowser.sqlite.SqliteAdapterFactory;
@@ -20,7 +21,7 @@ public final class BrowserApplication extends Application {
 
     @Override
     public void start(Stage stage) {
-        connections = new ConnectionService(ADAPTERS, new LocalTextFiles());
+        connections = new ConnectionService(ADAPTERS, new LocalTextFiles(), TemporaryResultStorage::new);
         window = new MainWindow(stage, connections, new CsvService(new CsvFiles()));
         window.show();
     }

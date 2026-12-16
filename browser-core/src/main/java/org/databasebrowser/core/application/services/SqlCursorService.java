@@ -1,6 +1,7 @@
 package org.databasebrowser.core.application.services;
 
 import java.util.List;
+import java.util.OptionalLong;
 import org.databasebrowser.core.application.DatabaseServices;
 import org.databasebrowser.core.domain.error.InvalidInputException;
 import org.databasebrowser.core.domain.sql.SqlBatch;
@@ -18,6 +19,34 @@ public final class SqlCursorService implements AutoCloseable {
     SqlCursor own(SqlCursor cursor) {
         current = cursor;
         return cursor;
+    }
+
+    SqlCursor managed(SqlCursor source) {
+        return new SqlCursor() {
+            @Override
+            public List<String> columns() {
+                return source.columns();
+            }
+
+            @Override
+            public OptionalLong rowsAffected() {
+                return source.rowsAffected();
+            }
+
+            @Override
+            public SqlBatch fetch(int size) {
+                return SqlCursorService.this.fetch(source, size);
+            }
+
+            @Override
+            public void close() {
+                synchronized (connection) {
+                    if (current == source) {
+                        SqlCursorService.this.close();
+                    }
+                }
+            }
+        };
     }
 
     public SqlBatch fetch(SqlCursor cursor, int size) {

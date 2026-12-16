@@ -2,7 +2,6 @@ package org.databasebrowser.ui.query;
 
 import java.math.BigDecimal;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.function.Consumer;
@@ -27,6 +26,7 @@ import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import javafx.stage.Window;
 import org.databasebrowser.core.application.services.CsvService;
+import org.databasebrowser.core.application.services.QueryResult;
 import org.databasebrowser.core.application.services.SqlService;
 import org.databasebrowser.core.domain.error.CoreException;
 import org.databasebrowser.core.domain.error.OperationCancelledException;
@@ -34,13 +34,11 @@ import org.databasebrowser.core.domain.export.CsvOptions;
 import org.databasebrowser.core.domain.plan.PlanNode;
 import org.databasebrowser.core.domain.sql.Row;
 import org.databasebrowser.core.domain.sql.SqlBatch;
-import org.databasebrowser.core.domain.sql.SqlCursor;
 import org.databasebrowser.ui.common.BackgroundTasks;
 import org.databasebrowser.ui.common.Dialogs;
 
 public final class QueryPane extends BorderPane {
     private static final int BATCH_SIZE = 100;
-    private static final int MAX_BATCHES = 200;
     private static final Duration QUERY_TIMEOUT = Duration.ofSeconds(30);
 
     private final TextArea editor = new TextArea();
@@ -67,11 +65,8 @@ public final class QueryPane extends BorderPane {
     private final Runnable refreshSchema;
 
     private SqlService sql;
-    private SqlCursor cursor;
-    private List<String> columns = List.of();
-    private final List<SqlBatch> batches = new ArrayList<>();
+    private QueryResult result;
     private int index = -1;
-    private int batchesLoaded;
 
     public QueryPane(BackgroundTasks tasks, Consumer<String> status, Runnable refreshSchema) {
         this.tasks = tasks;
@@ -150,41 +145,13 @@ public final class QueryPane extends BorderPane {
     }
 
     public void exportCsv(Window owner, CsvService csv) {
-        SqlService service = sql;
-        List<String> exportedColumns = List.copyOf(columns);
-        List<SqlBatch> cached = List.copyOf(batches);
-        SqlCursor live = cursor;
-        int evicted = batchesLoaded - batches.size();
-        if (service == null || exportedColumns.isEmpty() || cached.isEmpty()) {
-            status.accept("Выполните запрос");
+        var current = result;
+        if (current == null) {
             return;
         }
-
-        // Экспорт не перезапускает запрос: пишет сохранённые порции и дочитывает остаток курсора.
         Dialogs.saveFile(owner, "Сохранить CSV", "result.csv", "csv").ifPresent(file ->
-            tasks.submitInterruptible(() -> csv.export(file.toPath(),
-                    new CachedResultCursor(exportedColumns, cached,
-                        live == null ? null : size -> service.cursors().fetch(live, size),
-                        service.cursors()::close),
-                    CsvOptions.defaults()),
-                rows -> {
-                    dropExportedCursor();
-                    status.accept("Строк в CSV · " + rows
-                        + (evicted > 0 ? " · начало вытеснено из кеша, экспортированы последние "
-                            + batches.size() + " порций" : ""));
-                },
-                failure -> {
-                    dropExportedCursor();
-                    showError(failure);
-                }));
-    }
-
-    /** Экспорт закрыл экранный курсор: листать дальше нельзя — только перезапуск запроса. */
-    private void dropExportedCursor() {
-        if (cursor != null) {
-            cursor = null;
-            canForward.set(index < batches.size() - 1);
-        }
+            tasks.submitInterruptible(() -> csv.export(file.toPath(), current.exportCursor(), CsvOptions.defaults()),
+                rows -> status.accept("Строк в CSV · " + rows), this::showError));
     }
 
     private void execute() {
@@ -198,7 +165,8 @@ public final class QueryPane extends BorderPane {
         SqlService service = sql;
         status.accept("Выполняется запрос…");
         tabs.getSelectionModel().select(resultsTab);
-        tasks.submitInterruptible(() -> service.execute(statement, QUERY_TIMEOUT), this::show, this::showError);
+        tasks.submitInterruptible(() -> service.executePaged(statement, QUERY_TIMEOUT, BATCH_SIZE),
+            this::show, this::showError);
     }
 
     private void explain() {
@@ -259,9 +227,8 @@ public final class QueryPane extends BorderPane {
             ? "Операция отменена" : "Ошибка выполнения");
     }
 
-    private void show(SqlCursor result) {
-        cursor = result;
-        columns = result.columns();
+    private void show(QueryResult result) {
+        var columns = result.columns();
         table.getColumns().clear();
         for (int i = 0; i < columns.size(); i++) {
             int position = i;
@@ -289,54 +256,38 @@ public final class QueryPane extends BorderPane {
             table.getColumns().add(column);
         }
         if (columns.isEmpty()) {
-            cursor = null;
             var affected = result.rowsAffected();
             status.accept(affected.isPresent() ? "Изменено строк · " + affected.getAsLong() : "Команда выполнена");
             refreshSchema.run();
         } else {
-            fetchMore();
+            this.result = result;
+            loadPage(0);
         }
     }
 
     private void back() {
-        showAt(index - 1);
+        loadPage(index - 1);
     }
 
     private void next() {
-        if (index + 1 < batches.size()) {
-            showAt(index + 1);
-        } else {
-            fetchMore();
-        }
+        loadPage(index + 1);
     }
 
-    private void fetchMore() {
-        status.accept("Чтение следующей порции…");
-        SqlCursor current = cursor;
-        tasks.submitInterruptible(() -> sql.cursors().fetch(current, BATCH_SIZE), loaded -> {
-            batches.add(loaded);
-            batchesLoaded++;
-            if (batches.size() > MAX_BATCHES) {
-                batches.remove(0);
-            }
-            if (loaded.complete()) {
-                cursor = null;
-            }
-            showAt(batches.size() - 1);
-        }, this::showError);
+    private void loadPage(int target) {
+        var current = result;
+        status.accept("Чтение порции…");
+        tasks.submitInterruptible(() -> current.page(target), page -> showAt(target, page), this::showError);
     }
 
-    private void showAt(int target) {
+    private void showAt(int target, SqlBatch shown) {
         index = target;
-        SqlBatch shown = batches.get(target);
         table.getItems().setAll(shown.rows());
-        exportAvailable.set(!columns.isEmpty());
+        exportAvailable.set(true);
         canBack.set(index > 0);
-        canForward.set(cursor != null || index < batches.size() - 1);
+        canForward.set(!shown.complete());
 
         List<Row> rows = shown.rows();
-        int ordinal = batchesLoaded - batches.size() + index;
-        int from = ordinal * BATCH_SIZE + 1;
+        long from = (long) index * BATCH_SIZE + 1;
         String label = rows.isEmpty() ? "Строк нет" : "Строки " + from + "–" + (from + rows.size() - 1);
         if (shown.complete()) {
             label += " (конец)";
@@ -345,11 +296,15 @@ public final class QueryPane extends BorderPane {
         status.accept(label);
     }
 
+    public void closeResult() {
+        if (result != null) {
+            result.close();
+            result = null;
+        }
+    }
+
     private void clear() {
-        cursor = null;
-        columns = List.of();
-        batches.clear();
-        batchesLoaded = 0;
+        closeResult();
         index = -1;
         position.setText("");
         errorPanel.setText("");

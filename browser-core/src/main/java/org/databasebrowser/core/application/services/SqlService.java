@@ -2,6 +2,7 @@ package org.databasebrowser.core.application.services;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.function.Supplier;
 import org.databasebrowser.core.application.DatabaseServices;
 import org.databasebrowser.core.domain.error.AdapterFailureException;
 import org.databasebrowser.core.domain.error.CoreException;
@@ -10,14 +11,23 @@ import org.databasebrowser.core.domain.error.OperationCancelledException;
 import org.databasebrowser.core.domain.plan.PlanNode;
 import org.databasebrowser.core.domain.sql.SqlCursor;
 import org.databasebrowser.core.port.AdapterProvider;
+import org.databasebrowser.core.port.ResultStorage;
 import org.jspecify.annotations.Nullable;
 
 public final class SqlService {
+    private static final long CACHE_BYTES = 32L * 1024 * 1024;
+    private final Supplier<ResultStorage> storageFactory;
     private final DatabaseServices connection;
     private final AdapterProvider adapter;
     private final SqlCursorService cursors;
 
     public SqlService(DatabaseServices connection, AdapterProvider adapter, SqlCursorService cursors) {
+        this(connection, adapter, cursors, ResultStorage::unavailable);
+    }
+
+    public SqlService(DatabaseServices connection, AdapterProvider adapter, SqlCursorService cursors,
+        Supplier<ResultStorage> storageFactory) {
+        this.storageFactory = storageFactory;
         this.connection = connection;
         this.adapter = adapter;
         this.cursors = cursors;
@@ -41,6 +51,29 @@ public final class SqlService {
             } catch (RuntimeException error) {
                 throw new AdapterFailureException("Внутренняя ошибка адаптера");
             }
+        }
+    }
+
+    public QueryResult executePaged(String sql, Duration timeout, int pageSize, @Nullable Object... parameters) {
+        if (pageSize < 1) {
+            throw new InvalidInputException("Размер страницы должен быть положительным");
+        }
+        var cursor = cursors.managed(execute(sql, timeout, parameters));
+        try {
+            var result = new QueryResult(cursor, pageSize, CACHE_BYTES, storageFactory);
+            if (result.columns().isEmpty()) {
+                cursor.close();
+            }
+            return result;
+        } catch (RuntimeException | Error failure) {
+            try {
+                cursor.close();
+            } catch (RuntimeException | Error cleanup) {
+                if (cleanup != failure) {
+                    failure.addSuppressed(cleanup);
+                }
+            }
+            throw failure;
         }
     }
 

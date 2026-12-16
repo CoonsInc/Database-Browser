@@ -1,12 +1,14 @@
 package org.databasebrowser.core.application;
 
 import java.util.Objects;
+import java.util.function.Supplier;
 import org.databasebrowser.core.application.services.SchemaService;
 import org.databasebrowser.core.application.services.SqlCursorService;
 import org.databasebrowser.core.application.services.SqlService;
 import org.databasebrowser.core.application.services.VocabularyService;
 import org.databasebrowser.core.domain.error.SessionClosedException;
 import org.databasebrowser.core.port.AdapterProvider;
+import org.databasebrowser.core.port.ResultStorage;
 import org.databasebrowser.core.port.TextFilePort;
 
 public final class DatabaseServices implements AutoCloseable {
@@ -22,11 +24,16 @@ public final class DatabaseServices implements AutoCloseable {
     private boolean providerClosed;
 
     public DatabaseServices(String displayName, String adapterName, AdapterProvider provider, TextFilePort textFiles) {
+        this(displayName, adapterName, provider, textFiles, ResultStorage::unavailable);
+    }
+
+    public DatabaseServices(String displayName, String adapterName, AdapterProvider provider,
+        TextFilePort textFiles, Supplier<ResultStorage> storageFactory) {
         this.displayName = displayName;
         this.adapterName = adapterName;
         this.provider = Objects.requireNonNull(provider);
         cursors = new SqlCursorService(this);
-        sql = new SqlService(this, provider, cursors);
+        sql = new SqlService(this, provider, cursors, storageFactory);
         schema = new SchemaService(this, provider, textFiles);
         vocabulary = new VocabularyService(this, provider);
     }
