@@ -9,7 +9,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Supplier;
-import java.util.stream.Collectors;
 import org.databasebrowser.core.domain.Column;
 import org.databasebrowser.core.domain.Constraint;
 import org.databasebrowser.core.domain.Index;
@@ -33,10 +32,24 @@ import org.databasebrowser.sqlite.jdbc.SqliteErrors;
 import org.databasebrowser.sqlite.schema.read.SqliteSchemaReader;
 import org.databasebrowser.sqlite.sql.SqliteSql;
 import org.jspecify.annotations.Nullable;
+import org.jooq.Condition;
+import org.jooq.DSLContext;
+import org.jooq.Name;
+import org.jooq.Query;
+import org.jooq.SQLDialect;
+import org.jooq.Select;
+import org.jooq.conf.RenderKeywordCase;
+import org.jooq.conf.Settings;
+import org.jooq.impl.CustomCondition;
+import org.jooq.impl.DSL;
+import org.jooq.impl.ParserException;
 import org.sqlite.SQLiteConnection;
 import org.sqlite.SQLiteErrorCode;
 
 public final class SqliteSchemaChange implements SchemaChange {
+    private static final DSLContext DDL = DSL.using(SQLDialect.SQLITE,
+        new Settings().withParseDialect(SQLDialect.SQLITE).withRenderKeywordCase(RenderKeywordCase.UPPER));
+
     private final SQLiteConnection connection;
     private final SqliteSchemaReader reader;
 
@@ -52,7 +65,8 @@ public final class SqliteSchemaChange implements SchemaChange {
 
     @Override
     public SchemaChangeDraft prepareDropTable(String schema, String table) {
-        return prepare(() -> List.of("DROP TABLE " + qualified(schema, table)), true, null);
+        return prepare(() -> List.of(DDL.render(DDL.dropTable(qualifiedName(schema, table)))),
+            "Данные удаляемой таблицы будут потеряны", null);
     }
 
     @Override
@@ -62,14 +76,14 @@ public final class SqliteSchemaChange implements SchemaChange {
 
     @Override
     public SchemaChangeDraft prepareRenameColumn(String schema, String table, String oldName, String newName) {
-        return prepare(() -> List.of("ALTER TABLE " + qualified(schema, table)
-            + " RENAME COLUMN " + identifier(oldName) + " TO " + identifier(newName)));
+        return prepare(() -> List.of(DDL.render(DDL.alterTable(qualifiedName(schema, table))
+            .renameColumn(name(oldName)).to(name(newName)))));
     }
 
     @Override
-    public SchemaChangeDraft prepareDropColumn(String schema, String table, String name) {
-        return prepare(() -> List.of("ALTER TABLE " + qualified(schema, table) + " DROP COLUMN " + identifier(name)),
-            true, null);
+    public SchemaChangeDraft prepareDropColumn(String schema, String table, String column) {
+        return prepare(() -> List.of(DDL.render(DDL.alterTable(qualifiedName(schema, table)).dropColumn(name(column)))),
+            "Данные удаляемого столбца будут потеряны", null);
     }
 
     @Override
@@ -79,7 +93,7 @@ public final class SqliteSchemaChange implements SchemaChange {
 
     @Override
     public SchemaChangeDraft prepareDropIndex(String schema, String index) {
-        return prepare(() -> List.of("DROP INDEX " + qualified(schema, index)));
+        return prepare(() -> List.of(DDL.render(DDL.dropIndex(qualifiedName(schema, index)))));
     }
 
     @Override
@@ -89,20 +103,20 @@ public final class SqliteSchemaChange implements SchemaChange {
 
     @Override
     public SchemaChangeDraft prepareReplaceView(String schema, View view) {
-        return prepare(() -> replaceView(schema, view), false,
+        return prepare(() -> replaceView(schema, view), null,
             () -> createView(schema, "dbbrowser_probe_" + UUID.randomUUID(), view));
     }
 
     @Override
     public SchemaChangeDraft prepareDropView(String schema, String view) {
-        return prepare(() -> List.of("DROP VIEW " + qualified(schema, view)));
+        return prepare(() -> List.of(DDL.render(DDL.dropView(qualifiedName(schema, view)))));
     }
 
     private SchemaChangeDraft prepare(Supplier<List<String>> generate) {
-        return prepare(generate, false, null);
+        return prepare(generate, null, null);
     }
 
-    private SchemaChangeDraft prepare(Supplier<List<String>> generate, boolean destructive,
+    private SchemaChangeDraft prepare(Supplier<List<String>> generate, @Nullable String warning,
         @Nullable Supplier<String> replacementProbe) {
         Object revision = reader.getDatabaseVersion();
         List<String> sql = List.of();
@@ -114,7 +128,7 @@ public final class SqliteSchemaChange implements SchemaChange {
             sql = generate.get();
             validate(sql, replacementProbe);
 
-            List<String> warnings = destructive ? List.of("Данные удаляемого объекта будут потеряны") : List.of();
+            List<String> warnings = warning == null ? List.of() : List.of(warning);
             return new SchemaChangeDraft(String.join(";\n\n", sql), warnings, List.of(), revision);
         } catch (ConflictException | UnsupportedFeatureException e) {
             throw e;
@@ -181,30 +195,41 @@ public final class SqliteSchemaChange implements SchemaChange {
     }
 
     private List<String> replaceView(String schema, View replacement) {
-        String target = qualified(schema, replacement.name());
         if (reader.hasViewTriggers(schema, replacement.name()) || !replacement.triggers().isEmpty()) {
             throw new UnsupportedFeatureException("Замена требует одноимённого представления без триггеров");
         }
-        return List.of("DROP VIEW " + target, createView(schema, replacement.name(), replacement));
+        return List.of(DDL.render(DDL.dropView(qualifiedName(schema, replacement.name()))),
+            createView(schema, replacement.name(), replacement));
     }
 
     private static String createIndex(String schema, String table, Index index) {
-        String prefix = index.unique() ? "CREATE UNIQUE INDEX " : "CREATE INDEX ";
-        return prefix + qualified(schema, index.name()) + " ON " + identifier(table) + " (" + index.terms() + ")"
-            + (index.predicate() == null ? "" : " WHERE " + index.predicate());
+        Name indexName = qualifiedName(schema, index.name());
+        var create = index.unique() ? DDL.createUniqueIndex(indexName) : DDL.createIndex(indexName);
+        var on = create.on(DSL.table(name(table)), DSL.field(DSL.raw(index.terms())));
+        return DDL.render(index.predicate() == null ? on : on.where(rawCondition(index.predicate())));
     }
 
     private static String createView(String schema, String name, View view) {
         if (!view.triggers().isEmpty()) {
             throw unsupported();
         }
-        String columns = view.columns().isEmpty() ? "" : " (" + names(view.columns()) + ")";
-        SqliteSql.estimatedPlanSql(view.query());
-        var first = SqliteSql.tokens(view.query()).get(0);
-        if (!first.is("SELECT") && !first.is("WITH") && !first.is("VALUES")) {
+        validateViewQuery(view.query());
+        return DDL.render(DDL.createView(qualifiedName(schema, name), names(view.columns()))
+            .as(DSL.raw(view.query())));
+    }
+
+    private static void validateViewQuery(String sql) {
+        SqliteSql.validateSingleStatement(sql);
+        Query[] queries;
+        try {
+            queries = DDL.parser().parse(sql).queries();
+        } catch (ParserException e) {
+            // SQLite проверит исходный запрос при подготовке CREATE VIEW, включая свой синтаксис GLOB и MATCH.
+            return;
+        }
+        if (queries.length != 1 || !(queries[0] instanceof Select<?>)) {
             throw new InvalidInputException("Укажите запрос для представления");
         }
-        return "CREATE VIEW " + qualified(schema, name) + columns + " AS " + view.query();
     }
 
     private static String createTable(String target, Table table) {
@@ -249,24 +274,27 @@ public final class SqliteSchemaChange implements SchemaChange {
     }
 
     private static String constraint(Constraint constraint) {
-        String name = constraint.name() == null ? "" : "CONSTRAINT " + identifier(constraint.name()) + " ";
         var kind = constraint.kind();
         if (!(kind instanceof SqliteConstraintKind)) {
             throw unsupported();
         }
-        String prefix = name + kind.type();
+        var ddl = constraint.name() == null ? DSL.constraint() : DSL.constraint(name(constraint.name()));
         if (kind.detail() instanceof ColumnsDetail columns) {
-            return prefix + " (" + names(columns.columns()) + ")";
+            return DDL.render(kind.type().equals(SqliteConstraintKind.PRIMARY_KEY.type())
+                ? ddl.primaryKey(names(columns.columns())) : ddl.unique(names(columns.columns())));
         }
         if (kind.detail() instanceof ExpressionDetail expression) {
-            return prefix + " (" + expression.expression() + ")";
+            return DDL.render(ddl.check(rawCondition(expression.expression())));
         }
         if (kind.detail() instanceof ReferenceDetail reference) {
-            return prefix + " (" + names(reference.columns()) + ") REFERENCES "
-                + identifier(reference.reference()) + (reference.referencedColumns().isEmpty()
-                    ? "" : " (" + names(reference.referencedColumns()) + ")");
+            return DDL.render(ddl.foreignKey(names(reference.columns()))
+                .references(name(reference.reference()), names(reference.referencedColumns())));
         }
         throw unsupported();
+    }
+
+    private static Condition rawCondition(String sql) {
+        return CustomCondition.of(context -> context.sql(sql));
     }
 
     private boolean safeConfiguration() throws SQLException {
@@ -278,15 +306,27 @@ public final class SqliteSchemaChange implements SchemaChange {
         return identifier(schema) + "." + identifier(name);
     }
 
-    private static String names(List<String> names) {
-        return names.stream().map(SqliteSchemaChange::identifier).collect(Collectors.joining(", "));
+    private static Name qualifiedName(String schema, String name) {
+        return DSL.quotedName(validatedName(schema), validatedName(name));
+    }
+
+    private static Name[] names(List<String> names) {
+        return names.stream().map(SqliteSchemaChange::name).toArray(Name[]::new);
+    }
+
+    private static Name name(String name) {
+        return DSL.quotedName(validatedName(name));
     }
 
     private static String identifier(String name) {
+        return quoteIdentifier(validatedName(name));
+    }
+
+    private static String validatedName(String name) {
         if (name == null || name.isBlank() || name.indexOf(0) >= 0) {
             throw new InvalidInputException("Укажите имя объекта схемы");
         }
-        return quoteIdentifier(name);
+        return name;
     }
 
     private static SchemaChangeDraft blocked(List<String> sql, Object revision, String message) {

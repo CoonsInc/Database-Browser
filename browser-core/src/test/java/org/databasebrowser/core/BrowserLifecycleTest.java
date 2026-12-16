@@ -3,11 +3,13 @@ package org.databasebrowser.core;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.databasebrowser.core.domain.error.ConflictException;
 import org.databasebrowser.core.domain.error.ConnectionException;
@@ -21,6 +23,119 @@ import org.databasebrowser.core.domain.sql.SqlCursor;
 import org.junit.jupiter.api.Test;
 
 class BrowserLifecycleTest {
+    @Test
+    void closingWaitsForSqlAndRejectsQueuedSchemaReads() throws Exception {
+        var adapter = new TestAdapter();
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var reading = new CountDownLatch(1);
+        var events = new ArrayList<String>();
+        adapter.executor = (sql, timeout, parameters) -> {
+            entered.countDown();
+            await(release);
+            events.add("query");
+            return cursor(() -> events.add("cursor"));
+        };
+        adapter.disconnect = () -> events.add("adapter");
+
+        var workers = Executors.newFixedThreadPool(3);
+        try (var connections = TestAdapter.browser(values -> adapter);
+             var database = connections.open("test", "one", List.of())) {
+            var query = workers.submit(() -> database.sql().execute("SELECT 1", Duration.ofSeconds(1)));
+            try {
+                await(entered);
+                var read = workers.submit(() -> {
+                    reading.countDown();
+                    return database.schema().readSchema();
+                });
+                await(reading);
+                assertThrows(TimeoutException.class, () -> read.get(100, TimeUnit.MILLISECONDS));
+                var close = workers.submit(database::close);
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (!database.isClosing() && System.nanoTime() < deadline) {
+                    Thread.sleep(1);
+                }
+                assertTrue(database.isClosing());
+                assertFalse(close.isDone());
+                release.countDown();
+                query.get(5, TimeUnit.SECONDS);
+                close.get(5, TimeUnit.SECONDS);
+                assertInstanceOf(SessionClosedException.class, failure(read));
+                assertEquals(List.of("query", "cursor", "adapter"), events);
+            } finally {
+                release.countDown();
+            }
+        } finally {
+            workers.shutdownNow();
+        }
+    }
+
+    @Test
+    void retriesOnlyFailedCursorWhenAdapterAlreadyClosed() {
+        var adapter = new TestAdapter();
+        var attempts = new AtomicInteger();
+        var disconnects = new AtomicInteger();
+        adapter.executor = (sql, timeout, parameters) -> cursor(() -> {
+            if (attempts.incrementAndGet() == 1) {
+                throw new SqlExecutionException("close failed");
+            }
+        });
+        adapter.disconnect = disconnects::incrementAndGet;
+        try (var connections = TestAdapter.browser(values -> adapter)) {
+            var database = connections.open("test", "one", List.of());
+            database.sql().execute("SELECT 1", Duration.ofSeconds(1));
+            assertThrows(SqlExecutionException.class, database::close);
+            assertFalse(database.isClosed());
+            assertThrows(SessionClosedException.class, database::readOnly);
+            database.close();
+            assertTrue(database.isClosed());
+        }
+        assertEquals(2, attempts.get());
+        assertEquals(1, disconnects.get());
+    }
+
+    @Test
+    void directCursorReadsAndCloseRespectSessionOwnership() {
+        var adapter = new TestAdapter();
+        var closes = new AtomicInteger();
+        var source = cursor(closes::incrementAndGet);
+        adapter.executor = (sql, timeout, parameters) -> source;
+        try (var connections = TestAdapter.browser(values -> adapter)) {
+            var database = connections.open("test", "one", List.of());
+            var sql = database.sql();
+            var first = sql.execute("SELECT 1", Duration.ofSeconds(1));
+            var second = sql.execute("SELECT 2", Duration.ofSeconds(1));
+            first.close();
+            assertTrue(first.fetch(1).complete());
+            assertEquals(1, closes.get());
+            assertTrue(second.fetch(1).complete());
+            assertEquals(2, closes.get());
+            second.close();
+            database.close();
+            assertEquals(2, closes.get());
+            assertThrows(SessionClosedException.class, () -> second.fetch(1));
+        }
+    }
+
+    private static SqlCursor cursor(Runnable cleanup) {
+        return new SqlCursor() {
+            @Override
+            public List<String> columns() {
+                return List.of("value");
+            }
+
+            @Override
+            public SqlBatch fetch(int size) {
+                return new SqlBatch(List.of(), true);
+            }
+
+            @Override
+            public void close() {
+                cleanup.run();
+            }
+        };
+    }
+
     @Test
     void honorsCancellationBeforeCallingExecute() {
         var adapter = new TestAdapter();
@@ -75,18 +190,18 @@ class BrowserLifecycleTest {
              var session = browser.open("test", "one", List.of())) {
             var service = session.sql();
             var cursor = service.execute("SELECT 1", Duration.ofSeconds(30));
-            assertFalse(service.cursors().fetch(cursor, 1).complete());
+            assertFalse(cursor.fetch(1).complete());
             var running = new java.util.concurrent.atomic.AtomicReference<Thread>();
             var fetch = worker.submit(() -> {
                 running.set(Thread.currentThread());
-                return service.cursors().fetch(cursor, 1);
+                return cursor.fetch(1);
             });
             await(entered);
             running.get().interrupt();
             var failure = assertThrows(ExecutionException.class, () -> fetch.get(5, TimeUnit.SECONDS)).getCause();
             assertInstanceOf(OperationCancelledException.class, failure);
             assertEquals(1, failure.getSuppressed().length);
-            service.cursors().close();
+            cursor.close();
             assertEquals(2, closes.get());
         } finally {
             worker.shutdownNow();

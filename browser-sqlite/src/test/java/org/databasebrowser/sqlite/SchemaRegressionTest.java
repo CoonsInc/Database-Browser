@@ -2,6 +2,7 @@ package org.databasebrowser.sqlite;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -24,9 +25,11 @@ import org.databasebrowser.core.domain.constraints.ColumnConstraintKind;
 import org.databasebrowser.core.domain.error.ConflictException;
 import org.databasebrowser.core.domain.error.InvalidInputException;
 import org.databasebrowser.core.domain.error.ResourceNotFoundException;
+import org.databasebrowser.core.domain.error.SqlExecutionException;
 import org.databasebrowser.core.domain.error.UnsupportedFeatureException;
 import org.databasebrowser.core.domain.schema.ObjectKind;
 import org.databasebrowser.core.domain.schema.SchemaObjectRef;
+import org.databasebrowser.sqlite.domain.SqliteConstraintKind;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -48,7 +51,9 @@ class SchemaRegressionTest {
 
             var indexSpec = new Index("items_key", "id DESC", false, "id > 0", null);
             apply(schema, schema.prepareCreateIndex("main", "items", indexSpec));
-            assertTrue(schema.readSchema().schemas().get(0).tables().get(0).indexes().get(0).sourceSql().contains("id DESC"));
+            var createdIndex = schema.readSchema().schemas().get(0).tables().get(0).indexes().get(0);
+            assertEquals("id DESC", createdIndex.terms());
+            assertEquals("id > 0", createdIndex.predicate());
             apply(schema, schema.prepareCreateView("main", view("SELECT id FROM items")));
             var replacement = schema.prepareReplaceView("main", view("SELECT label FROM items"));
             assertEquals(List.of("DROP VIEW", "CREATE VIEW"), List.of(replacement.ddl().split(";\n\n")).stream()
@@ -58,10 +63,58 @@ class SchemaRegressionTest {
 
             apply(schema, schema.prepareDropView("main", "items_view"));
             apply(schema, schema.prepareDropIndex("main", "items_key"));
-            apply(schema, schema.prepareDropColumn("main", "items", "label"));
+            var dropColumn = schema.prepareDropColumn("main", "items", "label");
+            assertEquals(List.of("Данные удаляемого столбца будут потеряны"), dropColumn.warnings());
+            assertEquals(List.of("id", "label"), columns(session, "SELECT * FROM items"));
+            apply(schema, dropColumn);
             assertEquals(List.of("id"), columns(session, "SELECT * FROM items"));
             apply(schema, schema.prepareDropTable("main", "items"));
             assertTrue(schema.readSchema().schemas().get(0).tables().isEmpty());
+        }
+    }
+
+    @Test
+    void preservesSqliteColumnTypesAndExpressionsWhenBuildingConstraints() {
+        try (var browser = browser(); var session = open(browser)) {
+            var schema = session.schema();
+            sql(session, "CREATE TABLE parent (id INTEGER PRIMARY KEY)");
+            sql(session, "INSERT INTO parent VALUES (1)");
+            var table = new Table("child", List.of(
+                new Column("row.key", () -> "INTEGER", false, null),
+                new Column("parent", () -> "INTEGER", false, null),
+                new Column("label", () -> "TEXT", false, null)), List.of(
+                    new Constraint(null, SqliteConstraintKind.PRIMARY_KEY.withColumns(List.of("row.key"))),
+                    new Constraint("parent fk", SqliteConstraintKind.FOREIGN_KEY.withReference("parent",
+                        List.of("parent"), List.of())),
+                    new Constraint("label check", SqliteConstraintKind.CHECK.withExpression("label GLOB 'a*'"))),
+                List.of(), List.of(), null);
+            apply(schema, schema.prepareCreateTable(table));
+
+            sql(session, "INSERT INTO child (parent, label) VALUES (1, 'abc')");
+            assertThrows(SqlExecutionException.class,
+                () -> sql(session, "INSERT INTO child (parent, label) VALUES (1, 'zzz')"));
+            assertThrows(SqlExecutionException.class,
+                () -> sql(session, "INSERT INTO child (parent, label) VALUES (2, 'abc')"));
+            try (var cursor = session.sql().execute("SELECT \"row.key\" FROM child", Duration.ofSeconds(30))) {
+                assertEquals(BigDecimal.ONE, cursor.fetch(1).rows().get(0).valueAt(0));
+            }
+        }
+    }
+
+    @Test
+    void passesSqliteViewSyntaxToTheEngineAndRejectsWriteQueries() {
+        try (var browser = browser(); var session = open(browser)) {
+            var schema = session.schema();
+            var sqliteView = new View("items.view", "SELECT 'abc' WHERE 'abc' GLOB 'a*'",
+                List.of("item.label"), List.of(), null);
+            apply(schema, schema.prepareCreateView("main", sqliteView));
+            assertEquals(List.of("item.label"), columns(session, "SELECT * FROM \"items.view\""));
+
+            sql(session, "CREATE TABLE items (id INTEGER)");
+            var write = schema.prepareCreateView("main", view("WITH ids(x) AS (VALUES (1)) DELETE FROM items"));
+            assertEquals(List.of("Укажите запрос для представления"), write.errors());
+            var invalid = schema.prepareCreateView("main", view("SELECT FROM items"));
+            assertTrue(invalid.blocked());
         }
     }
 
