@@ -347,8 +347,7 @@ public final class MainWindow implements AutoCloseable {
     private void createIndex(SchemaTree.Node node) {
         var service = connection.get().schema();
         var table = node.table();
-        var columnNames = table.columns().stream().map(Column::name).toList();
-        CreateIndexDialog.show(stage, columnNames, table.name()).ifPresent(index ->
+        CreateIndexDialog.show(stage, table.name()).ifPresent(index ->
             SchemaChangeFlow.run(stage, tasks, service, "Создание индекса",
                 () -> service.prepareCreateIndex(node.schemaName(), table.name(), index), applied(service)));
     }

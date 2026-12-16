@@ -7,7 +7,7 @@ import java.util.List;
 import java.util.function.Consumer;
 import javafx.beans.property.ReadOnlyBooleanProperty;
 import javafx.beans.property.ReadOnlyBooleanWrapper;
-import javafx.beans.property.ReadOnlyStringWrapper;
+import javafx.beans.property.ReadOnlyObjectWrapper;
 import javafx.geometry.Insets;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
@@ -78,6 +78,7 @@ public final class QueryPane extends BorderPane {
         editor.setPromptText("Введите SQL");
         editor.setPrefRowCount(6);
         editor.getStyleClass().add("sql-text");
+        table.getStyleClass().add("query-results");
         table.setPlaceholder(new Label("Выполните запрос"));
 
         Button execute = new Button("Выполнить");
@@ -236,25 +237,25 @@ public final class QueryPane extends BorderPane {
         table.getColumns().clear();
         for (int i = 0; i < columns.size(); i++) {
             int position = i;
-            TableColumn<Row, String> column = new TableColumn<>(columns.get(i));
+            TableColumn<Row, Object> column = new TableColumn<>(columns.get(i));
             column.setCellValueFactory(cell ->
-                new ReadOnlyStringWrapper(format(cell.getValue().valueAt(position))));
+                new ReadOnlyObjectWrapper<>(cell.getValue().valueAt(position)));
+            column.setComparator((a, b) -> TableColumn.DEFAULT_COMPARATOR.compare(format(a), format(b)));
             column.setCellFactory(list -> new TableCell<>() {
                 @Override
-                protected void updateItem(String item, boolean empty) {
+                protected void updateItem(Object item, boolean empty) {
                     super.updateItem(item, empty);
                     getStyleClass().removeAll("null-value", "number-value");
-                    if (empty || getTableRow() == null || getTableRow().getItem() == null) {
+                    if (empty) {
                         setText(null);
                         return;
                     }
-                    Object value = getTableRow().getItem().valueAt(position);
-                    if (value == null) {
+                    if (item == null) {
                         getStyleClass().add("null-value");
-                    } else if (value instanceof Number) {
+                    } else if (item instanceof Number) {
                         getStyleClass().add("number-value");
                     }
-                    setText(item);
+                    setText(format(item));
                 }
             });
             table.getColumns().add(column);
