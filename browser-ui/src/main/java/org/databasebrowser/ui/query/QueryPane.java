@@ -149,9 +149,13 @@ public final class QueryPane extends BorderPane {
         if (current == null) {
             return;
         }
-        Dialogs.saveFile(owner, "Сохранить CSV", "result.csv", "csv").ifPresent(file ->
-            tasks.submitInterruptible(() -> csv.export(file.toPath(), current.exportCursor(), CsvOptions.defaults()),
-                rows -> status.accept("Строк в CSV · " + rows), this::showError));
+        Dialogs.saveFile(owner, "Сохранить CSV", "result.csv", "csv").ifPresent(file -> {
+            errorPanel.setText("");
+            status.accept("Экспорт CSV…");
+            tasks.submitCancellable(cancelled ->
+                csv.export(file.toPath(), current.exportCursor(), CsvOptions.defaults(), cancelled),
+                rows -> status.accept("Строк в CSV · " + rows), this::showError);
+        });
     }
 
     private void execute() {
@@ -275,6 +279,7 @@ public final class QueryPane extends BorderPane {
 
     private void loadPage(int target) {
         var current = result;
+        errorPanel.setText("");
         status.accept("Чтение порции…");
         tasks.submitInterruptible(() -> current.page(target), page -> showAt(target, page), this::showError);
     }

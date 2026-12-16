@@ -6,6 +6,7 @@ import java.math.BigDecimal;
 import java.nio.file.Path;
 import java.util.Base64;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 import org.databasebrowser.core.domain.error.FileAccessException;
 import org.databasebrowser.core.domain.error.OperationCancelledException;
 import org.databasebrowser.core.domain.export.CsvOptions;
@@ -16,7 +17,12 @@ import org.databasebrowser.io.file.StagedFile;
 public final class CsvFiles implements CsvExportPort {
     @Override
     public long export(Path target, SqlCursor rows, CsvOptions options) {
-        checkCancellation();
+        return export(target, rows, options, () -> false);
+    }
+
+    @Override
+    public long export(Path target, SqlCursor rows, CsvOptions options, BooleanSupplier cancelled) {
+        checkCancellation(cancelled);
         try (var file = new StagedFile(target)) {
             long count = 0;
             try (var writer = file.writer(options.charset())) {
@@ -27,14 +33,14 @@ public final class CsvFiles implements CsvExportPort {
                 do {
                     var batch = rows.fetch(options.batchSize());
                     for (var row : batch.rows()) {
-                        checkCancellation();
+                        checkCancellation(cancelled);
                         writeLine(writer, row.values(), options);
                         count++;
                     }
                     complete = batch.complete();
                 } while (!complete);
             }
-            checkCancellation();
+            checkCancellation(cancelled);
             file.publish();
             return count;
         } catch (IOException | SecurityException e) {
@@ -73,8 +79,8 @@ public final class CsvFiles implements CsvExportPort {
         return value.toString();
     }
 
-    private static void checkCancellation() {
-        if (Thread.currentThread().isInterrupted()) {
+    private static void checkCancellation(BooleanSupplier cancelled) {
+        if (cancelled.getAsBoolean() || Thread.currentThread().isInterrupted()) {
             throw new OperationCancelledException("Экспорт отменён");
         }
     }
