@@ -1,6 +1,7 @@
 package org.databasebrowser.sqlite;
 
 import java.sql.SQLException;
+
 import org.databasebrowser.core.port.AdapterProvider;
 import org.databasebrowser.core.port.DdlExporter;
 import org.databasebrowser.core.port.QueryPlanReader;
@@ -9,33 +10,48 @@ import org.databasebrowser.core.port.SchemaReader;
 import org.databasebrowser.core.port.SqlExecutor;
 import org.databasebrowser.core.port.Vocabulary;
 import org.databasebrowser.sqlite.jdbc.SqliteErrors;
-import org.databasebrowser.sqlite.jdbc.SqliteQueries;
+import org.databasebrowser.sqlite.jdbc.SqliteQueryExecutor;
+import org.databasebrowser.sqlite.jdbc.SqliteQueryPlanReader;
 import org.databasebrowser.sqlite.schema.change.SqliteSchemaChange;
 import org.databasebrowser.sqlite.schema.export.SqliteDdlExporter;
+import org.databasebrowser.sqlite.schema.read.SqliteSchemaCatalog;
 import org.databasebrowser.sqlite.schema.read.SqliteSchemaReader;
+
 import org.sqlite.SQLiteConnection;
 
 final class SqliteAdapter implements AdapterProvider {
+
+    private static final int VALIDATION_TIMEOUT_SECONDS = 1;
+
     private final SQLiteConnection connection;
     private final boolean readOnly;
-    private final SqliteQueries queries;
-    private final SqliteSchemaReader schema;
+
+    private final SqlExecutor queries;
+    private final QueryPlanReader queryPlans;
+
+    private final SchemaReader schema;
     private final SchemaChange changes;
+
     private final Vocabulary vocabulary = new SqliteVocabulary();
     private final DdlExporter ddl = new SqliteDdlExporter();
 
     SqliteAdapter(SQLiteConnection connection, boolean readOnly) {
         this.connection = connection;
         this.readOnly = readOnly;
-        queries = new SqliteQueries(connection);
-        schema = new SqliteSchemaReader(connection);
-        changes = new SqliteSchemaChange(connection, schema);
+
+        queries = new SqliteQueryExecutor(connection);
+        queryPlans = new SqliteQueryPlanReader(connection);
+
+        var catalog = new SqliteSchemaCatalog(connection);
+
+        schema = new SqliteSchemaReader(connection, catalog);
+        changes = new SqliteSchemaChange(connection, catalog);
     }
 
     @Override
     public boolean checkConnection() {
         try {
-            return connection.isValid(1);
+            return connection.isValid(VALIDATION_TIMEOUT_SECONDS);
         } catch (SQLException e) {
             throw SqliteErrors.connectionFailure(e);
         }
@@ -73,7 +89,7 @@ final class SqliteAdapter implements AdapterProvider {
 
     @Override
     public QueryPlanReader queryPlans() {
-        return queries;
+        return queryPlans;
     }
 
     @Override

@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+
 import org.databasebrowser.core.application.DatabaseServices;
 import org.databasebrowser.core.application.services.ConnectionService;
 import org.databasebrowser.core.application.services.SchemaService;
@@ -24,12 +25,14 @@ import org.databasebrowser.core.domain.constraints.ColumnsDetail;
 import org.databasebrowser.core.domain.constraints.ConstraintKind;
 import org.databasebrowser.core.domain.error.ConflictException;
 import org.databasebrowser.core.domain.error.InvalidInputException;
-import org.databasebrowser.core.domain.triggers.TriggerEvent;
+import org.databasebrowser.core.domain.triggers.TriggerEventKind;
 import org.databasebrowser.core.domain.triggers.TriggerTiming;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class CreateTablePreviewTest {
+
     @TempDir
     Path folder;
 
@@ -38,6 +41,7 @@ class CreateTablePreviewTest {
         try (var browser = browser();
              var connection = browser.open("sqlite", "Память", List.of(new ConnectionValue("location", ":memory:")))) {
             var vocabulary = connection.vocabulary();
+
             assertEquals(List.of("INTEGER", "INT", "REAL", "TEXT", "BLOB", "NUMERIC", "ANY"),
                 vocabulary.availableTypes().stream().map(DataType::name).toList());
             assertEquals(List.of("PRIMARY KEY", "UNIQUE", "CHECK", "FOREIGN KEY"),
@@ -45,7 +49,7 @@ class CreateTablePreviewTest {
             assertEquals(List.of("VIRTUAL", "STORED"),
                 vocabulary.availableGeneratedModes().stream().map(GeneratedMode::type).toList());
             assertEquals(List.of("INSERT", "UPDATE", "DELETE"),
-                vocabulary.availableTriggerEvents().stream().map(TriggerEvent::type).toList());
+                vocabulary.availableTriggerEventKinds().stream().map(TriggerEventKind::type).toList());
             assertEquals(List.of("BEFORE", "AFTER", "INSTEAD OF"),
                 vocabulary.availableTriggerTimings().stream().map(TriggerTiming::type).toList());
         }
@@ -57,35 +61,46 @@ class CreateTablePreviewTest {
              var connection = browser.open("sqlite", "Память", List.of(new ConnectionValue("location", ":memory:")))) {
             var schema = connection.schema();
             var plan = schema.prepareCreateTable(table(connection, "order; \"items\""));
+
             assertFalse(plan.blocked());
             assertTrue(plan.ddl().contains("\"order; \"\"items\"\"\""));
             assertTrue(schema.readSchema().schemas().get(0).tables().isEmpty());
 
             schema.applyChange(plan);
+
             assertThrows(ConflictException.class, () -> schema.applyChange(plan));
+
             var saved = schema.readSchema().schemas().get(0).tables().get(0);
+
             assertEquals("order; \"items\"", saved.name());
-            assertEquals(List.of("left", "right"), ((ColumnsDetail) saved.constraints().get(0).kind().detail()).columns());
+
+            var primaryKey = (ColumnsDetail) saved.constraints().getFirst().kind().detail();
+
+            assertEquals(List.of("left", "right"), primaryKey.columns());
         }
     }
 
     @Test
     void rejectsStaleAndInvalidPreviewsWithoutCreatingTheirTables() {
         var file = new ConnectionValue("location", folder.resolve("changes.sqlite").toString());
+
         try (var browser = browser();
              var owner = browser.open("sqlite", "Исходное", List.of(file));
              var external = browser();
              var other = external.open("sqlite", "Параллельное", List.of(file))) {
             var schema = owner.schema();
             execute(owner, "CREATE TABLE existing (x)");
+
             var plan = schema.prepareCreateTable(table(owner, "new_items"));
             execute(other, "INSERT INTO existing VALUES (1)");
+
             assertThrows(ConflictException.class, () -> schema.applyChange(plan));
             assertEquals(List.of("existing"), names(schema));
 
             var beforeExternalDdl = schema.readSchema();
             var staleSchema = schema.prepareCreateTable(table(owner, "new_items"));
             execute(other, "CREATE TABLE introduced (id)");
+
             assertThrows(ConflictException.class,
                 () -> schema.applyChange(staleSchema));
             assertNotSame(beforeExternalDdl, schema.readSchema());
@@ -93,6 +108,7 @@ class CreateTablePreviewTest {
 
             var staleLocal = schema.prepareCreateTable(table(owner, "new_items"));
             execute(owner, "INSERT INTO existing VALUES (2)");
+
             assertThrows(ConflictException.class,
                 () -> schema.applyChange(staleLocal));
 
@@ -102,12 +118,14 @@ class CreateTablePreviewTest {
             assertEquals(List.of("existing", "introduced"), names(schema));
 
             schema.applyChange(schema.prepareCreateTable(table(owner, "new_items")));
+
             assertEquals(List.of("existing", "introduced", "new_items"), names(schema));
         }
     }
 
     private static void execute(DatabaseServices session, String sql) {
         var service = session.sql();
+
         try (var cursor = service.execute(sql, Duration.ofSeconds(30))) {
             assertTrue(cursor.columns().isEmpty());
         }
@@ -123,6 +141,7 @@ class CreateTablePreviewTest {
         var columns = List.of(new Column("left", type, false, null), new Column("right", type, false, null));
         var primary = (ColumnConstraintKind) vocabulary.availableConstraintKinds().get(0);
         var key = new Constraint(null, primary.withColumns(List.of("left", "right")));
+
         return new Table(name, columns, List.of(key), List.of(), List.of(), null);
     }
 
