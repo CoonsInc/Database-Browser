@@ -4,9 +4,11 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
+
 import org.databasebrowser.core.domain.error.BusyTimeoutException;
 import org.databasebrowser.core.domain.error.CoreException;
 import org.databasebrowser.core.domain.error.OperationCancelledException;
+
 import org.jspecify.annotations.Nullable;
 import org.sqlite.BusyHandler;
 import org.sqlite.ProgressHandler;
@@ -14,6 +16,10 @@ import org.sqlite.SQLiteConnection;
 import org.sqlite.SQLiteErrorCode;
 
 final class SqliteProgress extends ProgressHandler implements AutoCloseable {
+
+    private static final int PROGRESS_INSTRUCTION_INTERVAL = 1000;
+    private static final int BUSY_RETRY_INTERVAL_MS = 10;
+
     private final SQLiteConnection connection;
     private final Duration timeout;
     private final long started = System.nanoTime();
@@ -27,9 +33,11 @@ final class SqliteProgress extends ProgressHandler implements AutoCloseable {
         this.connection = connection;
         this.timeout = timeout;
         checkStopped();
+
         try {
             busyTimeout = manageBusyTimeout ? readBusyTimeout() : 0;
-            ProgressHandler.setHandler(connection, 1000, this);
+            ProgressHandler.setHandler(connection, PROGRESS_INSTRUCTION_INTERVAL, this);
+
             if (busyTimeout > 0) {
                 try {
                     BusyHandler.setHandler(connection, busyHandler());
@@ -39,6 +47,7 @@ final class SqliteProgress extends ProgressHandler implements AutoCloseable {
                     } catch (SQLException cleanup) {
                         error.addSuppressed(cleanup);
                     }
+
                     throw error;
                 }
             }
@@ -61,14 +70,19 @@ final class SqliteProgress extends ProgressHandler implements AutoCloseable {
             @Override
             protected int callback(int previousAttempts) {
                 long now = System.nanoTime();
+
                 if (previousAttempts == 0) {
                     waitingSince = now;
                 }
+
                 long remaining = TimeUnit.MILLISECONDS.toNanos(busyTimeout) - (now - waitingSince);
+
                 if (remaining <= 0 || cancelled() || timedOut()) {
                     return 0;
                 }
-                LockSupport.parkNanos(Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(10)));
+
+                LockSupport.parkNanos(Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(BUSY_RETRY_INTERVAL_MS)));
+
                 return cancelled() || timedOut() ? 0 : 1;
             }
         };
@@ -82,17 +96,20 @@ final class SqliteProgress extends ProgressHandler implements AutoCloseable {
         if (cancelled()) {
             throw new OperationCancelledException("Операция отменена", vendorCode, sqlState);
         }
+
         if (timedOut()) {
             throw new BusyTimeoutException("Истекло время выполнения SQL", vendorCode, sqlState);
         }
     }
 
     CoreException failure(SQLException error) {
-        int code = error.getErrorCode() & 0xff;
-        if (code == SQLiteErrorCode.SQLITE_INTERRUPT.code || code == SQLiteErrorCode.SQLITE_BUSY.code
-            || code == SQLiteErrorCode.SQLITE_LOCKED.code) {
+        var code = SqliteErrors.primaryCode(error);
+
+        if (code == SQLiteErrorCode.SQLITE_INTERRUPT || code == SQLiteErrorCode.SQLITE_BUSY
+            || code == SQLiteErrorCode.SQLITE_LOCKED) {
             checkStopped(error.getErrorCode(), error.getSQLState());
         }
+
         return SqliteErrors.sqlFailure(error);
     }
 
