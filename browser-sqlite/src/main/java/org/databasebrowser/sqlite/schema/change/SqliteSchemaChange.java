@@ -3,11 +3,10 @@ package org.databasebrowser.sqlite.schema.change;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.Objects;
-import java.util.UUID;
 import java.util.function.Supplier;
-import java.util.stream.Collectors;
 
 import org.databasebrowser.core.domain.Column;
+import org.databasebrowser.core.domain.Database;
 import org.databasebrowser.core.domain.Index;
 import org.databasebrowser.core.domain.SchemaChangeDraft;
 import org.databasebrowser.core.domain.Table;
@@ -19,8 +18,8 @@ import org.databasebrowser.core.domain.error.InvalidInputException;
 import org.databasebrowser.core.domain.error.UnsupportedFeatureException;
 import org.databasebrowser.core.port.SchemaChange;
 import org.databasebrowser.sqlite.jdbc.SqliteErrors;
-import org.databasebrowser.sqlite.schema.change.SqliteChangeValidator.DdlCommand;
 import org.databasebrowser.sqlite.schema.read.SqliteSchemaCatalog;
+import org.databasebrowser.sqlite.schema.read.SqliteSchemaReader;
 import org.databasebrowser.sqlite.sql.SqliteStatements;
 
 import org.sqlite.SQLiteConnection;
@@ -35,75 +34,87 @@ public final class SqliteSchemaChange implements SchemaChange {
     private final SqliteChangeValidator validator;
 
     public SqliteSchemaChange(SQLiteConnection connection, SqliteSchemaCatalog catalog) {
+        this(connection, catalog, () -> new SqliteSchemaReader(connection, catalog).read());
+    }
+
+    private SqliteSchemaChange(SQLiteConnection connection, SqliteSchemaCatalog catalog, Supplier<Database> snapshot) {
         this.connection = connection;
         this.catalog = catalog;
+        validator = new SqliteChangeValidator(connection, catalog, snapshot);
+    }
 
-        validator = new SqliteChangeValidator(connection, catalog);
+    @Override
+    public SchemaChange forSnapshot(Database snapshot) {
+        return new SqliteSchemaChange(connection, catalog, () -> snapshot);
     }
 
     @Override
     public SchemaChangeDraft prepareCreateTable(String schema, Table table) {
-        return single(() -> SqliteDdlRenderer.createTable(schema, table));
+        return single(() -> SqliteDdlRenderer.createTable(schema, table), "таблицу " + table.name(),
+            () -> validator.createTable(schema, table));
     }
 
     @Override
     public SchemaChangeDraft prepareDropTable(String schema, String table) {
         return single(() -> SqliteDdlRenderer.dropTable(schema, table),
-            "Данные удаляемой таблицы будут потеряны");
+            "таблицу " + table, () -> validator.dependencies().drop(schema, table, null),
+            "Таблица " + table + " будет удалена вместе с данными, собственными индексами и триггерами");
     }
 
     @Override
     public SchemaChangeDraft prepareAddColumn(String schema, String table, Column column) {
-        return single(() -> SqliteDdlRenderer.addColumn(schema, table, column));
+        return single(() -> SqliteDdlRenderer.addColumn(schema, table, column),
+            "столбец " + table + "." + column.name(), () -> validator.addColumn(schema, table, column));
     }
 
     @Override
     public SchemaChangeDraft prepareRenameColumn(String schema, String table, String oldName, String newName) {
-        return single(() -> SqliteDdlRenderer.renameColumn(schema, table, oldName, newName));
+        return single(() -> SqliteDdlRenderer.renameColumn(schema, table, oldName, newName),
+            "имя " + table + "." + oldName + " на " + newName,
+            () -> validator.dependencies().columnViews(schema, table));
     }
 
     @Override
     public SchemaChangeDraft prepareDropColumn(String schema, String table, String column) {
         return single(() -> SqliteDdlRenderer.dropColumn(schema, table, column),
+            "столбец " + table + "." + column, () -> validator.dependencies().drop(schema, table, column),
             "Данные удаляемого столбца будут потеряны");
     }
 
     @Override
     public SchemaChangeDraft prepareCreateIndex(String schema, String table, Index index) {
-        return single(() -> SqliteDdlRenderer.createIndex(schema, table, index));
+        return single(() -> SqliteDdlRenderer.createIndex(schema, table, index),
+            "индекс " + index.name() + " таблицы " + table, () -> validator.createIndex(schema, table, index));
     }
 
     @Override
     public SchemaChangeDraft prepareDropIndex(String schema, String index) {
-        return single(() -> SqliteDdlRenderer.dropIndex(schema, index));
+        return single(() -> SqliteDdlRenderer.dropIndex(schema, index),
+            "индекс " + index, () -> validator.dependencies().dropIndex(catalog, schema, index),
+            "После удаления индекса " + index + " поиск может замедлиться. Если индекс уникальный, он перестанет проверять повторы");
     }
 
     @Override
     public SchemaChangeDraft prepareCreateView(String schema, View view) {
-        return single(() -> SqliteDdlRenderer.createView(schema, view.name(), view));
+        return single(() -> SqliteDdlRenderer.createView(schema, view.name(), view),
+            "представление " + view.name(), () -> validator.view(schema, view, false));
     }
 
     @Override
     public SchemaChangeDraft prepareReplaceView(String schema, View view) {
         return prepare(() -> {
             validator.requireReplaceableView(schema, view);
-
-            // При проверке исходное представление существует, поэтому CREATE проверяем под временным именем.
-            String probe = "dbbrowser_probe_" + UUID.randomUUID();
-
-            return List.of(
-                new DdlCommand(SqliteDdlRenderer.dropView(schema, view.name())),
-                new DdlCommand(
-                    SqliteDdlRenderer.createView(schema, view.name(), view),
-                    SqliteDdlRenderer.createView(schema, probe, view)
-                )
-            );
-        }, List.of());
+            return List.of(SqliteDdlRenderer.dropView(schema, view.name()),
+                SqliteDdlRenderer.createView(schema, view.name(), view));
+        }, "представление " + view.name(),
+            () -> validator.view(schema, view, true), List.of());
     }
 
     @Override
     public SchemaChangeDraft prepareDropView(String schema, String view) {
-        return single(() -> SqliteDdlRenderer.dropView(schema, view));
+        return single(() -> SqliteDdlRenderer.dropView(schema, view),
+            "представление " + view, () -> validator.dependencies().drop(schema, view, null),
+            "Представление " + view + " и его собственные триггеры будут удалены. Данные таблиц сохранятся");
     }
 
     @Override
@@ -112,6 +123,9 @@ public final class SqliteSchemaChange implements SchemaChange {
             throw new InvalidInputException("Нельзя применить план с ошибками");
         }
 
+        if (!(draft.verification() instanceof SqliteVerification verification) || !verification.ddl().equals(draft.ddl())) {
+            throw new InvalidInputException("Для этого DDL необходим новый предпросмотр SQLite");
+        }
         var commands = new SqliteStatements(draft.ddl()).script();
         var db = connection.getDatabase();
 
@@ -134,6 +148,7 @@ public final class SqliteSchemaChange implements SchemaChange {
                 db.exec(command.sql(), false);
             }
 
+            verification.verify(connection);
             db.exec("COMMIT", false);
         } catch (SQLException | RuntimeException e) {
             try {
@@ -146,18 +161,23 @@ public final class SqliteSchemaChange implements SchemaChange {
             }
 
             if (e instanceof SQLException error) {
-                throw SqliteErrors.sqlFailure(error);
+                throw SqliteVerification.failure(verification.target(), error);
             }
 
             throw (RuntimeException) e;
         }
     }
 
-    private SchemaChangeDraft single(Supplier<String> generate, String... warnings) {
-        return prepare(() -> List.of(new DdlCommand(generate.get())), List.of(warnings));
+    @FunctionalInterface
+    private interface PreviewCheck {
+        List<SqliteVerification.Check> validate() throws SQLException;
     }
 
-    private SchemaChangeDraft prepare(Supplier<List<DdlCommand>> generate, List<String> warnings) {
+    private SchemaChangeDraft single(Supplier<String> generate, String target, PreviewCheck check, String... warnings) {
+        return prepare(() -> List.of(generate.get()), target, check, List.of(warnings));
+    }
+
+    private SchemaChangeDraft prepare(Supplier<List<String>> generate, String target, PreviewCheck check, List<String> warnings) {
         Object revision = catalog.databaseVersion();
         String ddl = "";
 
@@ -168,16 +188,30 @@ public final class SqliteSchemaChange implements SchemaChange {
             }
 
             var commands = generate.get();
-            ddl = commands.stream().map(DdlCommand::sql).collect(Collectors.joining(";\n\n"));
-            validator.validate(commands);
+            ddl = String.join(";\n\n", commands);
+            for (String command : commands) {
+                new SqliteStatements(command).validateSingleStatement();
+            }
+            // При замене CREATE VIEW можно скомпилировать только после DROP внутри транзакции.
+            if (commands.size() == 1) {
+                validator.compile(commands.getFirst());
+            }
+            var verification = new SqliteVerification(ddl, target, check.validate());
 
-            return new SchemaChangeDraft(ddl, warnings, List.of(), revision);
+            return new SchemaChangeDraft(ddl, warnings, List.of(), revision, verification);
         } catch (ConflictException | UnsupportedFeatureException e) {
             throw e;
         } catch (CoreException e) {
-            return blocked(ddl, revision, e.getMessage());
+            if (e.vendorCode() != null) {
+                throw e;
+            }
+            String message = e.getMessage();
+            if (message.startsWith("SQLite ") || message.startsWith("SQL ")) {
+                message = "Проверьте " + target + ". Укажите одну команду и закройте кавычки";
+            }
+            return blocked(ddl, revision, message);
         } catch (SQLException e) {
-            return blocked(ddl, revision, SqliteErrors.sqlFailure(e).getMessage());
+            return blocked(ddl, revision, SqliteChangeValidator.diagnostic(target, e));
         }
     }
 

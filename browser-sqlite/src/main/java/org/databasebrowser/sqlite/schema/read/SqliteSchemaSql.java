@@ -6,6 +6,8 @@ import java.util.Locale;
 
 import org.databasebrowser.core.domain.Constraint;
 import org.databasebrowser.core.domain.Trigger;
+import org.databasebrowser.core.domain.constraints.ColumnsDetail;
+import org.databasebrowser.core.domain.constraints.ReferenceDetail;
 import org.databasebrowser.core.domain.error.SqlExecutionException;
 import org.databasebrowser.sqlite.domain.constraints.SqliteConstraintKind;
 import org.databasebrowser.sqlite.domain.triggers.SqliteTriggerEvent;
@@ -53,6 +55,64 @@ final class SqliteSchemaSql {
         }
 
         return checks;
+    }
+
+    /** PRAGMA не возвращает имена ключей, а порядок индексов не совпадает с порядком DDL. */
+    void restoreKeyNames(List<Constraint> constraints) {
+        if (!is(1, "TABLE")) {
+            return;
+        }
+        int start = find("(", 0) + 1;
+        while (start > 0 && start < tokens.size() && !is(start, ")")) {
+            int end = columnEnd(start);
+            for (int i = start; i < end; i++) {
+                if (is(i, "(")) {
+                    i = closingParenthesis(i);
+                } else if (is(i, "CONSTRAINT") && i + 2 < end) {
+                    int kind = i + 2;
+                    boolean foreign = is(kind, "FOREIGN") || is(kind, "REFERENCES");
+                    if (!foreign && !is(kind, "PRIMARY") && !is(kind, "UNIQUE")) {
+                        continue;
+                    }
+                    String type = foreign ? "FOREIGN KEY" : is(kind, "PRIMARY") ? "PRIMARY KEY" : "UNIQUE";
+                    int fields = kind + (is(kind, "UNIQUE") ? 1 : 2);
+                    var names = start == i ? keyFields(fields) : List.of(identifier(start));
+                    int reference = start == i ? closingParenthesis(fields) + 1 : kind;
+                    var matches = constraints.stream().filter(c -> c.kind().type().equals(type))
+                        .filter(c -> switch (c.kind().detail()) {
+                            case ColumnsDetail key -> sameNames(key.columns(), names);
+                            case ReferenceDetail fk -> sameNames(fk.columns(), names)
+                                && SqliteIdentifiers.sameIdentifier(fk.reference(), identifier(reference + 1))
+                                && sameNames(fk.referencedColumns(), keyFields(reference + 2));
+                            default -> false;
+                        }).toList();
+                    if (matches.size() == 1) {
+                        var match = matches.getFirst();
+                        constraints.set(constraints.indexOf(match), new Constraint(identifier(i + 1), match.kind()));
+                    }
+                }
+            }
+            start = end + 1;
+        }
+    }
+
+    private List<String> keyFields(int opening) {
+        if (!is(opening, "(")) {
+            return List.of();
+        }
+        var names = new ArrayList<String>();
+        int end = closingParenthesis(opening);
+        for (int i = opening + 1; i < end; i++) {
+            if (i == opening + 1 || is(i - 1, ",")) {
+                names.add(identifier(i));
+            }
+        }
+        return names;
+    }
+
+    private static boolean sameNames(List<String> first, List<String> second) {
+        return first.size() == second.size() && java.util.stream.IntStream.range(0, first.size())
+            .allMatch(i -> SqliteIdentifiers.sameIdentifier(first.get(i), second.get(i)));
     }
 
     String generatedExpression(String column) {

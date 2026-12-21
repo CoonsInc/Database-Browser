@@ -1,6 +1,7 @@
 package org.databasebrowser.core.application.services;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Objects;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
@@ -79,14 +80,20 @@ public final class SchemaService {
             throw new UnsupportedFeatureException("Подключение открыто только для чтения");
         }
         var current = readCurrentSchema(adapter, false);
-        validate.accept(new ChangeValidator(adapter.schema()::sameIdentifier), current);
-        var draft = prepare.apply(adapter.schemaChange());
+        var validator = new ChangeValidator(adapter.schema()::sameIdentifier);
+        validate.accept(validator, current);
+        var draft = prepare.apply(adapter.schemaChange().forSnapshot(current));
         var reader = adapter.schema();
         if (!Objects.equals(structureVersion, reader.getSchemaVersion())
             || !Objects.equals(draft.revision(), reader.getDatabaseVersion())) {
             throw new ConflictException("База изменилась во время подготовки DDL");
         }
-        return draft;
+        if (validator.warnings().isEmpty()) {
+            return draft;
+        }
+        var warnings = new ArrayList<>(draft.warnings());
+        warnings.addAll(validator.warnings());
+        return new SchemaChangeDraft(draft.ddl(), warnings, draft.errors(), draft.revision(), draft.verification());
     }
 
     public SchemaChangeDraft prepareCreateTable(Table table) {
