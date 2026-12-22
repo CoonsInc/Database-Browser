@@ -63,6 +63,7 @@ public final class QueryPane extends BorderPane {
     private List<PlanNode> remembered = List.of();
     private final Label position = new Label();
     private final Label totalLabel = new Label();
+    private final TransactionBar transactions = new TransactionBar();
     private final Label errorPanel = new Label();
     private final ReadOnlyBooleanWrapper connected = new ReadOnlyBooleanWrapper();
     private final ReadOnlyBooleanWrapper canBack = new ReadOnlyBooleanWrapper();
@@ -150,16 +151,27 @@ public final class QueryPane extends BorderPane {
         HBox.setHgrow(buttonsSpacer, Priority.ALWAYS);
         HBox buttons = new HBox(8, execute, explain, back, next, cancel, position, buttonsSpacer, totalLabel);
         buttons.setPadding(new Insets(0, 0, 0, 12));
-        VBox top = new VBox(8, editor, buttons, errorPanel);
+        transactions.bindBusy(tasks.busy());
+        VBox top = new VBox(8, editor, buttons, transactions, errorPanel);
         top.setPadding(new Insets(0, 0, 8, 0));
         setTop(top);
         setCenter(tabs);
     }
 
     public void useConnection(SqlService sql) {
+        transactions.reset();
+        transactions.setConnected(sql != null);
         this.sql = sql;
         connected.set(sql != null);
         clear();
+    }
+
+    /**
+     * Точка интеграции с ручными транзакциями core: до появления его API полоса скрыта,
+     * поэтому текущее поведение не меняется.
+     */
+    public TransactionBar transactionBar() {
+        return transactions;
     }
 
     public ReadOnlyBooleanProperty exportAvailable() {
