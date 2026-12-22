@@ -39,6 +39,25 @@
     -fx-font-weight: bold;
 }
 
+/* Карточка с краткой информацией о выбранном элементе схемы внизу дерева. */
+.schema-info {
+    -fx-background-color: #f4f7fb;
+    -fx-border-color: #d4dee8 transparent transparent transparent;
+    -fx-border-width: 1 0 0 0;
+    -fx-padding: 8 10;
+    -fx-spacing: 3;
+}
+
+.schema-info-title {
+    -fx-font-weight: bold;
+    -fx-text-fill: #1f3d5a;
+}
+
+.schema-info-line {
+    -fx-font-size: 12px;
+    -fx-text-fill: #33475b;
+}
+
 /* Строка статуса: индикатор прогресса + текст. */
 .status-bar {
     -fx-alignment: center-left;

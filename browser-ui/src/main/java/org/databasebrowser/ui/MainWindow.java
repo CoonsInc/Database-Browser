@@ -21,6 +21,7 @@ import javafx.scene.control.MenuItem;
 import javafx.scene.control.ProgressIndicator;
 import javafx.scene.control.SeparatorMenuItem;
 import javafx.scene.control.SplitPane;
+import javafx.scene.control.TreeItem;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyCodeCombination;
 import javafx.scene.input.KeyCombination;
@@ -59,6 +60,7 @@ import org.databasebrowser.ui.schema.DdlDialog;
 import org.databasebrowser.ui.schema.DropConfirmDialog;
 import org.databasebrowser.ui.schema.RenameColumnDialog;
 import org.databasebrowser.ui.schema.SchemaChangeFlow;
+import org.databasebrowser.ui.schema.SchemaInfoPanel;
 import org.databasebrowser.ui.schema.SchemaTree;
 import org.databasebrowser.ui.schema.ViewDialog;
 
@@ -69,6 +71,7 @@ public final class MainWindow implements AutoCloseable {
     private final Label status = new Label("База не подключена");
     private final ProgressIndicator progress = new ProgressIndicator();
     private final SchemaTree schema = new SchemaTree();
+    private final SchemaInfoPanel schemaInfo = new SchemaInfoPanel();
     private final ContextMenu schemaContextMenu = new ContextMenu();
     private Database displayedSchema;
     private final BackgroundTasks tasks = new BackgroundTasks(this::showError);
@@ -99,7 +102,12 @@ public final class MainWindow implements AutoCloseable {
             }
         });
 
-        SplitPane split = new SplitPane(schema, query);
+        schema.getSelectionModel().selectedItemProperty().addListener(
+            (observable, previous, selected) -> updateSchemaInfo(selected));
+        BorderPane schemaArea = new BorderPane(schema);
+        schemaArea.setBottom(schemaInfo);
+
+        SplitPane split = new SplitPane(schemaArea, query);
         split.setDividerPositions(0.28);
         BorderPane.setMargin(split, new Insets(10));
 
@@ -236,6 +244,7 @@ public final class MainWindow implements AutoCloseable {
             query.useConnection(null);
             displayedSchema = null;
             schema.clear();
+            schemaInfo.clear();
             status.setText("База не подключена");
             stage.setTitle("Database Browser");
         });
@@ -248,6 +257,16 @@ public final class MainWindow implements AutoCloseable {
     private void showSchema(Database snapshot) {
         displayedSchema = snapshot;
         schema.show(connection.get().displayName(), snapshot);
+        updateSchemaInfo(schema.getSelectionModel().getSelectedItem());
+    }
+
+    /** Панель показывается только для выбранного объекта схемы и скрывается сама при снятии выбора. */
+    private void updateSchemaInfo(TreeItem<SchemaTree.Node> selected) {
+        if (selected == null || selected.getValue() == null) {
+            schemaInfo.clear();
+            return;
+        }
+        schemaInfo.show(selected.getValue(), displayedSchema);
     }
 
     private void updateSchemaAfterSql() {
