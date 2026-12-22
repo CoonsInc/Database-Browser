@@ -8,6 +8,7 @@ import javafx.scene.control.Alert;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.Dialog;
 import javafx.scene.control.TextArea;
+import javafx.scene.control.TitledPane;
 import javafx.stage.FileChooser;
 import javafx.stage.Window;
 import javafx.util.StringConverter;
@@ -15,10 +16,26 @@ import javafx.util.StringConverter;
 public final class Dialogs {
     private Dialogs() {}
 
-    public static void error(Window owner, String message) {
+    public static void error(Window owner, String header, String details) {
         Alert alert = new Alert(Alert.AlertType.ERROR);
         alert.initOwner(owner);
         alert.setTitle("Ошибка");
+        alert.setHeaderText(header);
+        TextArea body = new TextArea(details);
+        body.setEditable(false);
+        body.setWrapText(true);
+        body.setPrefSize(520, 140);
+        TitledPane expandable = new TitledPane("Подробности", body);
+        expandable.setExpanded(true);
+        alert.getDialogPane().setContent(expandable);
+        alert.setResizable(true);
+        alert.showAndWait();
+    }
+
+    public static void info(Window owner, String title, String message) {
+        Alert alert = new Alert(Alert.AlertType.INFORMATION);
+        alert.initOwner(owner);
+        alert.setTitle(title);
         alert.setHeaderText(message);
         alert.showAndWait();
     }

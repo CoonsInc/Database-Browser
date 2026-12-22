@@ -1,5 +1,6 @@
 package org.databasebrowser.ui.query;
 
+import java.io.File;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.HexFormat;
@@ -28,7 +29,6 @@ import javafx.stage.Window;
 import org.databasebrowser.core.application.services.CsvService;
 import org.databasebrowser.core.application.services.QueryResult;
 import org.databasebrowser.core.application.services.SqlService;
-import org.databasebrowser.core.domain.error.CoreException;
 import org.databasebrowser.core.domain.error.OperationCancelledException;
 import org.databasebrowser.core.domain.export.CsvOptions;
 import org.databasebrowser.core.domain.plan.PlanNode;
@@ -36,6 +36,7 @@ import org.databasebrowser.core.domain.sql.Row;
 import org.databasebrowser.core.domain.sql.SqlBatch;
 import org.databasebrowser.ui.common.BackgroundTasks;
 import org.databasebrowser.ui.common.Dialogs;
+import org.databasebrowser.ui.common.ErrorText;
 
 public final class QueryPane extends BorderPane {
     private static final int BATCH_SIZE = 100;
@@ -67,6 +68,7 @@ public final class QueryPane extends BorderPane {
     private SqlService sql;
     private QueryResult result;
     private int index = -1;
+    private long knownTotal = -1;
 
     public QueryPane(BackgroundTasks tasks, Consumer<String> status, Runnable refreshSchema) {
         this.tasks = tasks;
@@ -100,11 +102,11 @@ public final class QueryPane extends BorderPane {
         errorPanel.visibleProperty().bind(errorPanel.textProperty().isNotEmpty());
         errorPanel.managedProperty().bind(errorPanel.visibleProperty());
 
-        Button back = new Button("Назад");
+        Button back = new Button("◀ Предыдущие " + BATCH_SIZE);
         back.disableProperty().bind(tasks.busy().or(canBack.not()));
         back.setOnAction(event -> back());
 
-        Button next = new Button("Следующие " + BATCH_SIZE);
+        Button next = new Button("Следующие " + BATCH_SIZE + " ▶");
         next.disableProperty().bind(tasks.busy().or(canForward.not()));
         next.setOnAction(event -> next());
 
@@ -150,13 +152,29 @@ public final class QueryPane extends BorderPane {
         if (current == null) {
             return;
         }
+        // Если уже известно, что результат не длиннее лимита, подтверждение не нужно.
+        if (knownTotal < 0 || knownTotal > CsvExportDialog.DEFAULT_LIMIT) {
+            if (!CsvExportDialog.confirm(owner)) {
+                return;
+            }
+        }
         Dialogs.saveFile(owner, "Сохранить CSV", "result.csv", "csv").ifPresent(file -> {
             errorPanel.setText("");
             status.accept("Экспорт CSV…");
+            var restricted = new LimitedCursor(current.exportCursor(), CsvExportDialog.DEFAULT_LIMIT);
             tasks.submitCancellable(cancelled ->
-                csv.export(file.toPath(), current.exportCursor(), CsvOptions.defaults(), cancelled),
-                rows -> status.accept("Строк в CSV · " + rows), this::showError);
+                csv.export(file.toPath(), restricted, CsvOptions.defaults(), cancelled),
+                rows -> status.accept(savedMessage(file, rows, restricted.limitApplied())),
+                this::showError);
         });
+    }
+
+    private static String savedMessage(File file, long rows, boolean limitApplied) {
+        String message = "Сохранено " + rows + " строк в " + file.getPath();
+        if (limitApplied) {
+            message += " (лимит: первые " + CsvExportDialog.DEFAULT_LIMIT_TEXT + ")";
+        }
+        return message;
     }
 
     private void execute() {
@@ -226,8 +244,7 @@ public final class QueryPane extends BorderPane {
     }
 
     private void showError(Throwable failure) {
-        errorPanel.setText(failure instanceof CoreException e
-            ? e.getMessage() : "Не удалось выполнить операцию");
+        errorPanel.setText(ErrorText.text(failure));
         status.accept(failure instanceof OperationCancelledException
             ? "Операция отменена" : "Ошибка выполнения");
     }
@@ -293,7 +310,11 @@ public final class QueryPane extends BorderPane {
         canForward.set(!shown.complete());
 
         List<Row> rows = shown.rows();
-        long from = (long) index * BATCH_SIZE + 1;
+        long rowsBefore = (long) index * BATCH_SIZE;
+        long from = rowsBefore + 1;
+        if (shown.complete()) {
+            knownTotal = rowsBefore + rows.size();
+        }
         String label = rows.isEmpty() ? "Строк нет" : "Строки " + from + "–" + (from + rows.size() - 1);
         if (shown.complete()) {
             label += " (конец)";
@@ -312,6 +333,7 @@ public final class QueryPane extends BorderPane {
     private void clear() {
         closeResult();
         index = -1;
+        knownTotal = -1;
         position.setText("");
         errorPanel.setText("");
         lastPlan = List.of();

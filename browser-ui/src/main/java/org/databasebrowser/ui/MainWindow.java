@@ -1,5 +1,6 @@
 package org.databasebrowser.ui;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -39,12 +40,12 @@ import org.databasebrowser.core.domain.Database;
 import org.databasebrowser.core.domain.columns.GeneratedMode;
 import org.databasebrowser.core.domain.connections.ConnectionParam;
 import org.databasebrowser.core.domain.constraints.ConstraintKind;
-import org.databasebrowser.core.domain.error.CoreException;
 import org.databasebrowser.core.domain.error.OperationCancelledException;
 import org.databasebrowser.core.domain.schema.ObjectKind;
 import org.databasebrowser.core.domain.schema.SchemaObjectRef;
 import org.databasebrowser.ui.common.BackgroundTasks;
 import org.databasebrowser.ui.common.Dialogs;
+import org.databasebrowser.ui.common.ErrorText;
 import org.databasebrowser.ui.connection.ConnectionDialog;
 import org.databasebrowser.ui.connection.ConnectionForm;
 import org.databasebrowser.ui.connection.OpenedConnection;
@@ -54,6 +55,7 @@ import org.databasebrowser.ui.schema.AlterColumnDialog;
 import org.databasebrowser.ui.schema.ConstraintEditor;
 import org.databasebrowser.ui.schema.CreateIndexDialog;
 import org.databasebrowser.ui.schema.CreateTableDialog;
+import org.databasebrowser.ui.schema.DdlDialog;
 import org.databasebrowser.ui.schema.DropConfirmDialog;
 import org.databasebrowser.ui.schema.RenameColumnDialog;
 import org.databasebrowser.ui.schema.SchemaChangeFlow;
@@ -155,19 +157,24 @@ public final class MainWindow implements AutoCloseable {
                 nodeItem("Добавить столбец…", node, this::addColumn),
                 nodeItem("Создать индекс…", node, this::createIndex),
                 nodeItem("Добавить ограничение…", node, this::addConstraint),
+                nodeItem("Показать DDL…", node, this::showDdl),
                 nodeItem("Удалить таблицу…", node, this::dropTable));
             case COLUMN -> List.of(
                 nodeItem("Изменить столбец…", node, this::alterColumn),
                 nodeItem("Переименовать столбец…", node, this::renameColumn),
                 nodeItem("Удалить столбец…", node, this::dropColumn));
-            case INDEX -> List.of(nodeItem("Удалить индекс…", node, this::dropIndex));
+            case INDEX -> List.of(
+                nodeItem("Показать DDL…", node, this::showDdl),
+                nodeItem("Удалить индекс…", node, this::dropIndex));
             case CONSTRAINT -> List.of(nodeItem("Удалить ограничение…", node, this::dropConstraint));
             case VIEWS -> createTableAvailable.get()
                 ? List.of(nodeItem("Создать представление…", node, this::createView))
                 : List.of();
             case VIEW -> List.of(
                 nodeItem("Изменить представление…", node, this::alterView),
+                nodeItem("Показать DDL…", node, this::showDdl),
                 nodeItem("Удалить представление…", node, this::dropView));
+            case TRIGGER -> List.of(nodeItem("Показать DDL…", node, this::showDdl));
             default -> List.of();
         };
     }
@@ -283,7 +290,7 @@ public final class MainWindow implements AutoCloseable {
         var service = connection.schema();
         var vocabulary = connection.vocabulary();
         tasks.submit(() -> new VocabularyDraft(vocabulary.availableTypes(), vocabulary.availableConstraintKinds()),
-            data -> CreateTableDialog.show(stage, data.types(), data.kinds()).ifPresent(table ->
+            data -> CreateTableDialog.show(stage, data.types(), data.kinds(), tableColumns(schemaName)).ifPresent(table ->
                 SchemaChangeFlow.run(stage, tasks, service, "Создание таблицы · " + schemaName,
                     () -> service.prepareCreateTable(schemaName, table), applied(service))));
     }
@@ -350,7 +357,8 @@ public final class MainWindow implements AutoCloseable {
     private void createIndex(SchemaTree.Node node) {
         var service = connection.get().schema();
         var table = node.table();
-        CreateIndexDialog.show(stage, table.name()).ifPresent(index ->
+        var columnNames = table.columns().stream().map(Column::name).toList();
+        CreateIndexDialog.show(stage, columnNames, table.name()).ifPresent(index ->
             SchemaChangeFlow.run(stage, tasks, service, "Создание индекса",
                 () -> service.prepareCreateIndex(node.schemaName(), table.name(), index), applied(service)));
     }
@@ -372,7 +380,7 @@ public final class MainWindow implements AutoCloseable {
         var table = node.table();
         var columnNames = table.columns().stream().map(Column::name).toList();
         tasks.submit(vocabulary::availableConstraintKinds, kinds ->
-            ConstraintEditor.show(stage, kinds, columnNames).ifPresent(constraint ->
+            ConstraintEditor.show(stage, kinds, columnNames, tableColumns(node.schemaName())).ifPresent(constraint ->
                 SchemaChangeFlow.run(stage, tasks, service, "Добавление ограничения",
                     () -> service.prepareAddConstraint(node.schemaName(), table.name(), constraint),
                     applied(service))));
@@ -387,6 +395,29 @@ public final class MainWindow implements AutoCloseable {
         }
         SchemaChangeFlow.run(stage, tasks, service, "Удаление ограничения",
             () -> service.prepareDropConstraint(node.schemaName(), table, node.constraintIndex()), applied(service));
+    }
+
+    private void showDdl(SchemaTree.Node node) {
+        record Target(String titleKind, String genitive, String ddl) {}
+        Target target = switch (node.kind()) {
+            case TABLE -> new Target("таблица", "таблицы", node.table().sourceSql());
+            case VIEW -> new Target("представление", "представления", node.view().sourceSql());
+            case INDEX -> new Target("индекс", "индекса", node.index().sourceSql());
+            case TRIGGER -> new Target("триггер", "триггера", node.trigger().sourceSql());
+            default -> null;
+        };
+        if (target == null) {
+            return;
+        }
+        String name = node.label();
+        if (target.ddl() == null || target.ddl().isBlank()) {
+            Dialogs.info(stage, "DDL",
+                "Для " + target.genitive() + " «" + name + "» исходное определение недоступно.");
+            return;
+        }
+        var service = connection.get().schema();
+        DdlDialog.show(stage, tasks, status::setText, target.titleKind(), name, target.ddl(),
+            path -> service.saveDdl(path, target.ddl()));
     }
 
     private void createView(SchemaTree.Node node) {
@@ -444,16 +475,34 @@ public final class MainWindow implements AutoCloseable {
 
     private record VocabularyDraft(List<DataType> types, List<ConstraintKind> kinds) {}
 
+    /** Столбцы таблиц указанной схемы для выбора в FOREIGN KEY. */
+    private Map<String, List<String>> tableColumns(String schemaName) {
+        var database = displayedSchema;
+        if (database == null) {
+            return Map.of();
+        }
+        for (var schema : database.schemas()) {
+            if (!schema.name().equals(schemaName)) {
+                continue;
+            }
+            var tables = new LinkedHashMap<String, List<String>>();
+            for (var table : schema.tables()) {
+                tables.put(table.name(), table.columns().stream().map(Column::name).toList());
+            }
+            return tables;
+        }
+        return Map.of();
+    }
+
     private void showError(Throwable failure) {
         if (failure instanceof OperationCancelledException e) {
             status.setText(e.getMessage());
             return;
         }
 
-        String message = failure instanceof CoreException e
-            ? e.getMessage() : "Не удалось выполнить операцию";
+        String message = ErrorText.mainMessage(failure);
         status.setText(message);
-        Dialogs.error(stage, message);
+        Dialogs.error(stage, message, ErrorText.text(failure));
     }
 
     private static MenuItem item(String label, Runnable action) {

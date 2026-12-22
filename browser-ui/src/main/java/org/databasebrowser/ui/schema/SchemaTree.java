@@ -14,7 +14,9 @@ import javafx.scene.input.MouseEvent;
 import javafx.scene.text.Text;
 import org.databasebrowser.core.domain.Column;
 import org.databasebrowser.core.domain.Database;
+import org.databasebrowser.core.domain.Index;
 import org.databasebrowser.core.domain.Table;
+import org.databasebrowser.core.domain.Trigger;
 import org.databasebrowser.core.domain.View;
 import org.databasebrowser.core.domain.constraints.ColumnConstraintKind;
 import org.databasebrowser.core.domain.constraints.ReferenceConstraintKind;
@@ -24,13 +26,13 @@ public final class SchemaTree extends TreeView<SchemaTree.Node> {
     public enum Kind { ROOT, SCHEMA, TABLES, TABLE, COLUMN, CONSTRAINT, INDEX, VIEW, TRIGGER, FOLDER, VIEWS }
 
     public record Node(Kind kind, String label, String schemaName, Table table, Column column,
-        View view, int constraintIndex) {
+        View view, int constraintIndex, Index index, Trigger trigger) {
         Node(Kind kind, String label, String schemaName) {
-            this(kind, label, schemaName, null, null, null, -1);
+            this(kind, label, schemaName, null, null, null, -1, null, null);
         }
 
         Node(String label) {
-            this(Kind.ROOT, label, null, null, null, null, -1);
+            this(Kind.ROOT, label, null, null, null, null, -1, null, null);
         }
 
         static Node schema(String name) {
@@ -38,19 +40,27 @@ public final class SchemaTree extends TreeView<SchemaTree.Node> {
         }
 
         static Node table(String schemaName, Table table) {
-            return new Node(Kind.TABLE, table.name(), schemaName, table, null, null, -1);
+            return new Node(Kind.TABLE, table.name(), schemaName, table, null, null, -1, null, null);
         }
 
         static Node column(String schemaName, Table table, String label, Column column) {
-            return new Node(Kind.COLUMN, label, schemaName, table, column, null, -1);
+            return new Node(Kind.COLUMN, label, schemaName, table, column, null, -1, null, null);
         }
 
         static Node constraint(String schemaName, Table table, String label, int index) {
-            return new Node(Kind.CONSTRAINT, label, schemaName, table, null, null, index);
+            return new Node(Kind.CONSTRAINT, label, schemaName, table, null, null, index, null, null);
         }
 
         static Node view(String schemaName, View view) {
-            return new Node(Kind.VIEW, view.name(), schemaName, null, null, view, -1);
+            return new Node(Kind.VIEW, view.name(), schemaName, null, null, view, -1, null, null);
+        }
+
+        static Node index(String schemaName, Index index) {
+            return new Node(Kind.INDEX, index.name(), schemaName, null, null, null, -1, index, null);
+        }
+
+        static Node trigger(String schemaName, Trigger trigger) {
+            return new Node(Kind.TRIGGER, trigger.name(), schemaName, null, null, null, -1, null, trigger);
         }
 
         static Node of(Kind kind, String name) {
@@ -118,12 +128,12 @@ public final class SchemaTree extends TreeView<SchemaTree.Node> {
                 var node = leaf(viewNode);
                 addFolder(expanded, node, viewNode.key(schemaKey), Kind.FOLDER, schemaName, "Триггеры",
                     view.triggers().stream()
-                        .map(trigger -> leaf(Node.of(Kind.TRIGGER, trigger.name(), schemaName))).toList());
+                        .map(trigger -> leaf(Node.trigger(schemaName, trigger))).toList());
                 return node;
             }).toList();
             addFolder(expanded, namespace, rootKey, Kind.VIEWS, schemaName, "Представления", viewNodes);
             schemaObject.unattachedTriggers().forEach(trigger ->
-                namespace.getChildren().add(leaf(Node.of(Kind.TRIGGER, trigger.name(), schemaName))));
+                namespace.getChildren().add(leaf(Node.trigger(schemaName, trigger))));
             database.getChildren().add(namespace);
         }
         setRoot(database);
@@ -173,9 +183,9 @@ public final class SchemaTree extends TreeView<SchemaTree.Node> {
         }
         addFolder(expanded, item, tableKey, Kind.FOLDER, schemaName, "Ограничения", constraints);
         addFolder(expanded, item, tableKey, Kind.FOLDER, schemaName, "Индексы", table.indexes().stream()
-            .map(index -> leaf(Node.of(Kind.INDEX, index.name(), schemaName))).toList());
+            .map(index -> leaf(Node.index(schemaName, index))).toList());
         addFolder(expanded, item, tableKey, Kind.FOLDER, schemaName, "Триггеры", table.triggers().stream()
-            .map(trigger -> leaf(Node.of(Kind.TRIGGER, trigger.name(), schemaName))).toList());
+            .map(trigger -> leaf(Node.trigger(schemaName, trigger))).toList());
         return item;
     }
 
