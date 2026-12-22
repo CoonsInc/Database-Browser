@@ -12,7 +12,22 @@ import org.databasebrowser.sqlite.sql.SqliteTokenizer.Token;
 /** Проверяет границы команд. Синтаксис SQL разбирает SQLite. */
 public final class SqliteStatements {
 
-    public record Command(String sql, boolean writesRows) {}
+    public enum Kind { READ, WRITE, DDL, OTHER }
+
+    public record Command(String sql, Kind kind) {
+        public boolean writesRows() {
+            return kind == Kind.WRITE;
+        }
+
+        public void validateManual(boolean allowDdl) {
+            if (kind == Kind.DDL && !allowDdl) {
+                throw new UnsupportedFeatureException("Выполните изменение схемы отдельно после завершения транзакции");
+            }
+            if (kind == Kind.OTHER) {
+                throw new UnsupportedFeatureException("Эта команда недоступна в ручном режиме");
+            }
+        }
+    }
 
     private final String sql;
     private final List<Token> tokens;
@@ -50,7 +65,7 @@ public final class SqliteStatements {
     public Command single() {
         validateSingleStatement();
 
-        return new Command(sql, changesRows(tokens.subList(start, end)));
+        return new Command(sql, kind(tokens.subList(start, end)));
     }
 
     /** Проверяем весь скрипт до открытия транзакции. */
@@ -63,7 +78,7 @@ public final class SqliteStatements {
             var statement = tokens.subList(first, limit);
             validateScriptStatement(statement);
             String text = sql.substring(statement.getFirst().start(), statement.getLast().end());
-            commands.add(new Command(text, changesRows(statement)));
+            commands.add(new Command(text, kind(statement)));
             first = nextStatement(tokens, limit);
 
             if (first < tokens.size()) {
@@ -146,7 +161,7 @@ public final class SqliteStatements {
     private static void rejectManualTransaction(Token first) {
         if (first.is("BEGIN") || first.is("COMMIT") || first.is("END") || first.is("ROLLBACK")
             || first.is("SAVEPOINT") || first.is("RELEASE")) {
-            throw new UnsupportedFeatureException("SQLite manual transactions are not supported");
+            throw new UnsupportedFeatureException("Управляйте транзакцией через панель приложения");
         }
     }
 
@@ -180,8 +195,12 @@ public final class SqliteStatements {
         return is(tokens, kind, "TRIGGER");
     }
 
-    private static boolean changesRows(List<Token> tokens) {
-        return mainCommand(tokens).isWrite();
+    private static Kind kind(List<Token> tokens) {
+        var command = mainCommand(tokens);
+        if (command.isWrite()) return Kind.WRITE;
+        if (command.is("SELECT") || command.is("VALUES") || command.is("EXPLAIN")) return Kind.READ;
+        if (command.is("CREATE") || command.is("ALTER") || command.is("DROP")) return Kind.DDL;
+        return Kind.OTHER;
     }
 
     private static Token mainCommand(List<Token> tokens) {

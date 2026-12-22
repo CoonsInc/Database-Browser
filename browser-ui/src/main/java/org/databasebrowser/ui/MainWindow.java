@@ -11,7 +11,9 @@ import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.geometry.Insets;
 import javafx.scene.Scene;
+import javafx.scene.control.Alert;
 import javafx.scene.control.ButtonBar;
+import org.databasebrowser.core.domain.sql.TransactionState;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.ContextMenu;
 import javafx.scene.control.Label;
@@ -117,6 +119,12 @@ public final class MainWindow implements AutoCloseable {
         stage.setScene(scene);
         stage.setMinWidth(690);
         stage.setMinHeight(440);
+        query.transactionBar().setHandlers(
+            () -> finishTransaction(true), () -> finishTransaction(false), this::changeMode);
+        stage.setOnCloseRequest(event -> {
+            event.consume();
+            requestClose(true);
+        });
         stage.show();
     }
 
@@ -132,7 +140,7 @@ public final class MainWindow implements AutoCloseable {
         MenuItem csvFile = item("CSV результата запроса…", () -> query.exportCsv(stage, csv));
         csvFile.disableProperty().bind(tasks.busy().or(query.exportAvailable().not()));
         Menu file = new Menu("Файл", null, open, disconnect, new SeparatorMenuItem(), ddl, csvFile,
-            new SeparatorMenuItem(), item("Выход", Platform::exit));
+            new SeparatorMenuItem(), item("Выход", () -> requestClose(true)));
 
         MenuItem refresh = item("Обновить", this::refresh);
         refresh.disableProperty().bind(unavailable);
@@ -144,6 +152,13 @@ public final class MainWindow implements AutoCloseable {
         SchemaTree.Node node = schema.selectedNode();
         if (node == null || tasks.busy().get()) {
             return List.of();
+        }
+        if (query.transactionState() == TransactionState.UNKNOWN) return List.of();
+        if (query.transactionState() == TransactionState.MANUAL_ACTIVE) {
+            return switch (node.kind()) {
+                case TABLE, INDEX, VIEW, TRIGGER -> List.of(nodeItem("Показать DDL…", node, this::showDdl));
+                default -> List.of();
+            };
         }
         return switch (node.kind()) {
             case SCHEMA -> createTableAvailable.get()
@@ -219,26 +234,105 @@ public final class MainWindow implements AutoCloseable {
         DatabaseServices current = opened.connection();
         connection.set(current);
         createTableAvailable.set(opened.canCreateTable());
-        query.useConnection(current.sql());
+        query.useConnection(current.sql(), opened.canCreateTable() ? current.transactions() : null);
         showSchema(opened.snapshot());
         status.setText(current.adapterName());
         stage.setTitle("Database Browser — " + current.displayName());
     }
 
-    private void disconnect() {
-        DatabaseServices current = connection.get();
+    private void changeMode(boolean autoCommit) {
+        var tx = connection.get().transactions();
         tasks.submit(() -> {
-            current.close();
+            tx.setAutoCommit(autoCommit);
+            return tx.state();
+        }, state -> {
+            query.syncTransaction();
+            status.setText(autoCommit ? "Автоподтверждение включено" : "Ручная фиксация включена");
+        }, this::transactionError);
+    }
+
+    private void finishTransaction(boolean commit) {
+        if (!commit) {
+            var rollback = new ButtonType("Откатить", ButtonBar.ButtonData.OTHER);
+            var dialog = new Alert(Alert.AlertType.CONFIRMATION,
+                "Все изменения текущей транзакции будут потеряны.", ButtonType.CANCEL, rollback);
+            dialog.initOwner(stage);
+            dialog.setTitle("Откат транзакции");
+            dialog.setHeaderText("Откатить изменения?");
+            if (dialog.showAndWait().orElse(ButtonType.CANCEL) != rollback) return;
+        }
+        var tx = connection.get().transactions();
+        tasks.submit(() -> {
+            if (commit) tx.commit();
+            else tx.rollback();
             return null;
         }, ignored -> {
-            connection.set(null);
-            createTableAvailable.set(false);
-            query.useConnection(null);
-            displayedSchema = null;
-            schema.clear();
-            status.setText("База не подключена");
-            stage.setTitle("Database Browser");
+            query.transactionCompleted();
+            status.setText(commit ? "Изменения зафиксированы" : "Транзакция отменена");
+        }, this::transactionError);
+    }
+
+    private void transactionError(Throwable error) {
+        var before = query.transactionState();
+        query.syncTransaction();
+        if (before == TransactionState.MANUAL_ACTIVE && query.transactionState() == TransactionState.MANUAL_IDLE) {
+            query.transactionCompleted();
+        }
+        showError(error);
+    }
+
+    private void disconnect() {
+        requestClose(false);
+    }
+
+    private void requestClose(boolean exit) {
+        if (tasks.busy().get()) {
+            status.setText("Дождитесь окончания операции или остановите её перед выходом");
+            return;
+        }
+        var current = connection.get();
+        if (current == null) {
+            if (exit) Platform.exit();
+            return;
+        }
+        var commit = new ButtonType("Зафиксировать", ButtonBar.ButtonData.YES);
+        var rollback = new ButtonType("Откатить", ButtonBar.ButtonData.NO);
+        ButtonType choice = null;
+        if (query.transactionState() == TransactionState.MANUAL_ACTIVE) {
+            var dialog = new Alert(Alert.AlertType.CONFIRMATION,
+                "Что сделать с незафиксированными изменениями?", commit, rollback, ButtonType.CANCEL);
+            dialog.initOwner(stage);
+            dialog.setTitle("Закрытие подключения");
+            dialog.setHeaderText("Незавершённая транзакция");
+            choice = dialog.showAndWait().orElse(ButtonType.CANCEL);
+            if (choice == ButtonType.CANCEL) return;
+        }
+        boolean save = choice == commit;
+        tasks.submit(() -> {
+            if (save) current.transactions().commit();
+            return current.closeWithReport();
+        }, report -> {
+            resetConnection();
+            if (report.rolledBack()) status.setText("Транзакция отменена. Подключение закрыто");
+            if (exit) Platform.exit();
+        }, failure -> {
+            if (current.isClosing()) {
+                if (current.isClosed()) resetConnection();
+                showError(failure);
+            } else {
+                transactionError(failure);
+            }
         });
+    }
+
+    private void resetConnection() {
+        connection.set(null);
+        createTableAvailable.set(false);
+        query.useConnection(null, null);
+        displayedSchema = null;
+        schema.clear();
+        status.setText("База не подключена");
+        stage.setTitle("Database Browser");
     }
 
     private void refresh() {

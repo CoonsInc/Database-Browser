@@ -5,21 +5,13 @@ import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.ReadOnlyBooleanProperty;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.geometry.Pos;
+import org.databasebrowser.core.domain.sql.TransactionState;
 import javafx.scene.control.Button;
 import javafx.scene.control.CheckBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.Tooltip;
 import javafx.scene.layout.HBox;
 
-/**
- * Полоса явных транзакций: переключатель autocommit, признак открытой транзакции и кнопки
- * фиксации/отката для изменений данных.
- *
- * <p>Пока core не предоставляет API ручных транзакций, полоса скрыта и не участвует в раскладке.
- * Когда API появится, интеграция включает её через {@link #setAvailable(boolean)} и передаёт
- * обработчики через {@link #setHandlers(Runnable, Runnable, Consumer)}; состояние открытой
- * транзакции приходит из core через {@link #setInTransaction(boolean)}.
- */
 public final class TransactionBar extends HBox {
     private final CheckBox autoCommit = new CheckBox("Автоподтверждение");
     private final Label state = new Label();
@@ -38,6 +30,7 @@ public final class TransactionBar extends HBox {
         super(8);
         getStyleClass().add("transaction-bar");
         setAlignment(Pos.CENTER_LEFT);
+        getChildren().addAll(autoCommit, state, commit, rollback);
 
         autoCommit.setSelected(true);
         autoCommit.setTooltip(new Tooltip(
@@ -72,7 +65,15 @@ public final class TransactionBar extends HBox {
         updateState();
     }
 
-    /** Показывает полосу, когда core умеет ручные транзакции; без этого она скрыта. */
+    public void showState(TransactionState value) {
+        setAutoCommitMode(value == TransactionState.AUTO_COMMIT);
+        setInTransaction(value == TransactionState.MANUAL_ACTIVE);
+        setDisable(value == TransactionState.UNKNOWN);
+        if (isDisable()) {
+            state.setText("Состояние неизвестно. Переподключитесь к базе");
+        }
+    }
+
     public void setAvailable(boolean value) {
         available.set(value);
     }
@@ -132,12 +133,12 @@ public final class TransactionBar extends HBox {
         setManaged(true);
         state.getStyleClass().remove("transaction-state-active");
         if (autoCommit.isSelected()) {
-            state.setText("Режим: автоподтверждение");
+            state.setText("Автоматическая фиксация");
         } else if (inTransaction.get()) {
-            state.setText("Транзакция открыта — есть незафиксированные изменения");
+            state.setText("Транзакция открыта");
             state.getStyleClass().add("transaction-state-active");
         } else {
-            state.setText("Режим: ручная фиксация");
+            state.setText("Ручная фиксация");
         }
     }
 }

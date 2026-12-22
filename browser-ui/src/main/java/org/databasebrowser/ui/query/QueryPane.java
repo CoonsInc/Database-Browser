@@ -10,6 +10,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.function.Consumer;
 import javafx.application.Platform;
+import org.databasebrowser.core.application.services.TransactionService;
+import org.databasebrowser.core.domain.sql.TransactionState;
 import javafx.beans.property.ReadOnlyBooleanProperty;
 import javafx.beans.property.ReadOnlyBooleanWrapper;
 import javafx.beans.property.ReadOnlyObjectWrapper;
@@ -78,6 +80,8 @@ public final class QueryPane extends BorderPane {
         return thread;
     });
 
+    private TransactionService tx;
+    private TransactionState state = TransactionState.AUTO_COMMIT;
     private SqlService sql;
     private QueryResult result;
     private int index = -1;
@@ -125,7 +129,7 @@ public final class QueryPane extends BorderPane {
         next.disableProperty().bind(tasks.busy().or(canForward.not()));
         next.setOnAction(event -> next());
 
-        Button cancel = new Button("Отменить");
+        Button cancel = new Button("Остановить запрос");
         cancel.disableProperty().bind(tasks.cancellable().not());
         cancel.setOnAction(event -> tasks.cancel());
 
@@ -158,18 +162,38 @@ public final class QueryPane extends BorderPane {
         setCenter(tabs);
     }
 
-    public void useConnection(SqlService sql) {
-        transactions.reset();
-        transactions.setConnected(sql != null);
+    public void useConnection(SqlService sql, TransactionService tx) {
         this.sql = sql;
-        connected.set(sql != null);
+        this.tx = tx;
+        transactions.reset();
+        transactions.setAvailable(tx != null);
+        transactions.setConnected(sql != null);
+        syncTransaction();
         clear();
     }
 
-    /**
-     * Точка интеграции с ручными транзакциями core: до появления его API полоса скрыта,
-     * поэтому текущее поведение не меняется.
-     */
+    public TransactionState transactionState() {
+        return state;
+    }
+
+    public void syncTransaction() {
+        state = tx == null ? TransactionState.AUTO_COMMIT : tx.state();
+        transactions.showState(state);
+        connected.set(sql != null && state != TransactionState.UNKNOWN);
+        if (state == TransactionState.UNKNOWN) {
+            clear();
+        } else if (state == TransactionState.MANUAL_ACTIVE) {
+            cancelCount();
+            hideTotal();
+        }
+    }
+
+    public void transactionCompleted() {
+        clear();
+        syncTransaction();
+        refreshSchema.run();
+    }
+
     public TransactionBar transactionBar() {
         return transactions;
     }
@@ -197,7 +221,7 @@ public final class QueryPane extends BorderPane {
                 csv.export(file.toPath(), restricted, CsvOptions.defaults(), cancelled),
                 rows -> {
                     var exact = current.totalRows();
-                    if (exact.isPresent() && current == result) {
+                    if (state != TransactionState.MANUAL_ACTIVE && exact.isPresent() && current == result) {
                         updateTotal(exact.getAsLong());
                         cancelCount();
                     }
@@ -283,12 +307,19 @@ public final class QueryPane extends BorderPane {
     }
 
     private void showError(Throwable failure) {
+        var before = state;
+        syncTransaction();
+        if (before == TransactionState.MANUAL_ACTIVE && state == TransactionState.MANUAL_IDLE) {
+            clear();
+            refreshSchema.run();
+        }
         errorPanel.setText(ErrorText.text(failure));
         status.accept(failure instanceof OperationCancelledException
             ? "Операция отменена" : "Ошибка выполнения");
     }
 
     private void show(QueryResult result, String statement, long generation) {
+        syncTransaction();
         if (generation != queryGeneration) {
             result.close();
             return;
@@ -327,7 +358,7 @@ public final class QueryPane extends BorderPane {
             refreshSchema.run();
         } else {
             this.result = result;
-            startCount(statement, result, generation);
+            if (state != TransactionState.MANUAL_ACTIVE) startCount(statement, result, generation);
             loadPage(0);
         }
     }
@@ -351,7 +382,7 @@ public final class QueryPane extends BorderPane {
     }
 
     private void applyTotalCount(long generation, QueryResult target, long total) {
-        if (generation != queryGeneration || result != target) {
+        if (state == TransactionState.MANUAL_ACTIVE || generation != queryGeneration || result != target) {
             return;
         }
         updateTotal(target.totalRows().orElse(total));
@@ -409,7 +440,7 @@ public final class QueryPane extends BorderPane {
         List<Row> rows = shown.rows();
         long rowsBefore = (long) index * BATCH_SIZE;
         long from = rowsBefore + 1;
-        if (shown.complete()) {
+        if (shown.complete() && state != TransactionState.MANUAL_ACTIVE) {
             var current = result;
             long exact = current == null ? rowsBefore + rows.size()
                 : current.totalRows().orElse(rowsBefore + rows.size());

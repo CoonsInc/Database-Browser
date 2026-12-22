@@ -47,6 +47,7 @@ public final class SqlService {
         checkInterrupted();
         try {
             var count = session.execute(adapter -> {
+                session.requireNoTransaction("Подсчёт строк недоступен до завершения транзакции");
                 var executor = adapter.sql();
                 String select = executor.singleSelect(selectSql);
                 return executor.prepareReadOnlyScalar("SELECT COUNT(*) FROM (\n" + select + "\n)", timeout);

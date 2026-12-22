@@ -1,5 +1,8 @@
 package org.databasebrowser.sqlite.jdbc;
 
+import static org.databasebrowser.core.domain.sql.TransactionState.AUTO_COMMIT;
+import static org.databasebrowser.core.domain.sql.TransactionState.MANUAL_IDLE;
+
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -21,6 +24,7 @@ import org.sqlite.SQLiteConnection;
 public final class SqliteQueryExecutor implements SqlExecutor, AutoCloseable {
 
     private final SQLiteConnection connection;
+    private final SqliteTransactionManager transactions;
     private final SqliteSchemaCatalog catalog;
     private final SqliteScalarReader reader = new SqliteScalarReader();
 
@@ -31,6 +35,11 @@ public final class SqliteQueryExecutor implements SqlExecutor, AutoCloseable {
     public SqliteQueryExecutor(SQLiteConnection connection, SqliteSchemaCatalog catalog) {
         this.catalog = catalog;
         this.connection = connection;
+        transactions = new SqliteTransactionManager(connection);
+    }
+
+    public SqliteTransactionManager transactions() {
+        return transactions;
     }
 
     @Override
@@ -60,19 +69,40 @@ public final class SqliteQueryExecutor implements SqlExecutor, AutoCloseable {
             var statements = new SqliteStatements(sql);
 
             if (!statements.isScript()) {
-                return executeSingle(statements, timeout, parameters);
+                var command = statements.single();
+                if (transactions.state() == AUTO_COMMIT) {
+                    return executeSingle(statements, command, timeout, parameters);
+                }
+                command.validateManual(transactions.state() == MANUAL_IDLE);
+                if (!command.writesRows()) {
+                    return executeSingle(statements, command, timeout, parameters);
+                }
+
+                var operation = transactions.startWrite();
+                SqliteCursor cursor;
+                try {
+                    cursor = executeSingle(statements, command, timeout, parameters);
+                } catch (RuntimeException error) {
+                    throw operation.fail(error);
+                }
+                cursor.completeWriteOnClose(operation);
+                return cursor;
             }
 
             if (parameters.length != 0) {
                 throw new UnsupportedFeatureException("Параметры поддерживаются для одной команды SQL");
             }
 
-            return executeScript(statements.script(), timeout);
+            var commands = statements.script();
+            if (transactions.state() != AUTO_COMMIT) {
+                commands.forEach(command -> command.validateManual(false));
+            }
+            return executeScript(commands, timeout);
         }
     }
 
-    private SqlCursor executeSingle(SqliteStatements statements, Duration timeout, @Nullable Object[] parameters) {
-        var command = statements.single();
+    private SqliteCursor executeSingle(SqliteStatements statements, Command command, Duration timeout,
+        @Nullable Object[] parameters) {
         var progress = new SqliteProgress(connection, timeout, !statements.isBusyTimeoutPragma());
         PreparedStatement statement = null;
 
@@ -81,7 +111,11 @@ public final class SqliteQueryExecutor implements SqlExecutor, AutoCloseable {
             SqliteParameterBinder.bind(statement, parameters);
             progress.checkStopped();
 
-            if (!statement.execute()) {
+            boolean hasRows = statement.execute();
+            if (transactions.state() != AUTO_COMMIT && command.writesRows()) {
+                progress.checkStopped();
+            }
+            if (!hasRows) {
                 if (statements.changesAttachments()) {
                     catalog.attachmentsChanged();
                 }
@@ -109,29 +143,34 @@ public final class SqliteQueryExecutor implements SqlExecutor, AutoCloseable {
         var progress = new SqliteProgress(connection, timeout);
         long affected = 0;
         boolean transaction = false;
+        SqliteTransactionManager.Operation operation = null;
 
         try (progress) {
-            db.exec("BEGIN", false);
-            transaction = true;
+            if (transactions.state() == AUTO_COMMIT) {
+                db.exec("BEGIN", false);
+                transaction = true;
+            }
 
             for (var command : commands) {
+                if (!transaction && operation == null && command.writesRows()) {
+                    operation = transactions.startWrite();
+                }
                 affected += executeCommand(command, progress);
             }
 
             progress.checkStopped();
-            db.exec("COMMIT", false);
-            transaction = false;
-        } catch (SQLException | RuntimeException error) {
             if (transaction) {
-                rollback(error);
+                db.exec("COMMIT", false);
+                transaction = false;
             }
-
-            if (error instanceof SQLException sqlError) {
-                throw progress.failure(sqlError);
-            }
-
-            throw (RuntimeException) error;
+        } catch (SQLException | RuntimeException error) {
+            if (transaction) rollback(error);
+            var failure = error instanceof SQLException sqlError
+                ? progress.failure(sqlError) : (RuntimeException) error;
+            throw operation == null ? failure : operation.fail(failure);
         }
+
+        if (operation != null) operation.finish();
 
         boolean writesRows = commands.stream().anyMatch(Command::writesRows);
         var count = writesRows ? OptionalLong.of(affected) : OptionalLong.empty();

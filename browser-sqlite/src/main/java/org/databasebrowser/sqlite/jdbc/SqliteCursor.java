@@ -26,6 +26,7 @@ final class SqliteCursor implements SqlCursor {
     private final OptionalLong affected;
     private @Nullable PreparedStatement statement;
     private @Nullable ResultSet rows;
+    private @Nullable SqliteTransactionManager.Operation write;
     private boolean started;
     private boolean hasRow;
 
@@ -57,6 +58,11 @@ final class SqliteCursor implements SqlCursor {
         this.affected = affected;
     }
 
+    void completeWriteOnClose(SqliteTransactionManager.Operation operation) {
+        if (statement == null) operation.finish();
+        else write = operation;
+    }
+
     @Override
     public List<String> columns() {
         return columns;
@@ -78,35 +84,47 @@ final class SqliteCursor implements SqlCursor {
                 return new SqlBatch(List.of(), true);
             }
 
-            var progress = new SqliteProgress(connection, timeout);
-
-            try (progress) {
-                if (!started) {
-                    hasRow = advance(progress);
-                    started = true;
-                }
-
-                List<Row> batch = new ArrayList<>();
-
-                while (hasRow && batch.size() < size) {
-                    var values = new ArrayList<Object>(columns.size());
-
-                    for (int position = 1; position <= columns.size(); position++) {
-                        values.add(value(rows.getObject(position)));
-                    }
-
-                    batch.add(new Row(values));
-                    hasRow = advance(progress);
-                }
-
-                if (!hasRow) {
+            try {
+                var batch = readBatch(size);
+                if (batch.complete()) close();
+                return batch;
+            } catch (RuntimeException error) {
+                var operation = write;
+                write = null;
+                try {
                     close();
+                } catch (RuntimeException cleanup) {
+                    error.addSuppressed(cleanup);
+                }
+                throw operation == null ? error : operation.fail(error);
+            }
+        }
+    }
+
+    private SqlBatch readBatch(int size) {
+        var progress = new SqliteProgress(connection, timeout);
+        try (progress) {
+            if (!started) {
+                hasRow = advance(progress);
+                started = true;
+            }
+
+            List<Row> batch = new ArrayList<>();
+
+            while (hasRow && batch.size() < size) {
+                var values = new ArrayList<Object>(columns.size());
+
+                for (int position = 1; position <= columns.size(); position++) {
+                    values.add(value(rows.getObject(position)));
                 }
 
-                return new SqlBatch(batch, !hasRow);
-            } catch (SQLException e) {
-                throw progress.failure(e);
+                batch.add(new Row(values));
+                hasRow = advance(progress);
             }
+
+            return new SqlBatch(batch, !hasRow);
+        } catch (SQLException e) {
+            throw progress.failure(e);
         }
     }
 
@@ -141,13 +159,18 @@ final class SqliteCursor implements SqlCursor {
                 return;
             }
 
+            var operation = write;
+            write = null;
             try {
                 statement.close();
+            } catch (SQLException e) {
+                var error = SqliteErrors.sqlFailure(e);
+                throw operation == null ? error : operation.fail(error);
+            } finally {
                 statement = null;
                 rows = null;
-            } catch (SQLException e) {
-                throw SqliteErrors.sqlFailure(e);
             }
+            if (operation != null) operation.finish();
         }
     }
 }
