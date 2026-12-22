@@ -514,6 +514,6 @@ public final class MainWindow implements AutoCloseable {
     @Override
     public void close() {
         tasks.close();
-        query.closeResult();
+        query.close();
     }
 }

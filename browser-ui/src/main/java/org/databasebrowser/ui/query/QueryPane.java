@@ -5,7 +5,11 @@ import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.function.Consumer;
+import javafx.application.Platform;
 import javafx.beans.property.ReadOnlyBooleanProperty;
 import javafx.beans.property.ReadOnlyBooleanWrapper;
 import javafx.beans.property.ReadOnlyObjectWrapper;
@@ -23,6 +27,8 @@ import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import javafx.stage.Window;
@@ -56,6 +62,7 @@ public final class QueryPane extends BorderPane {
     private List<PlanNode> lastPlan = List.of();
     private List<PlanNode> remembered = List.of();
     private final Label position = new Label();
+    private final Label totalLabel = new Label();
     private final Label errorPanel = new Label();
     private final ReadOnlyBooleanWrapper connected = new ReadOnlyBooleanWrapper();
     private final ReadOnlyBooleanWrapper canBack = new ReadOnlyBooleanWrapper();
@@ -64,11 +71,18 @@ public final class QueryPane extends BorderPane {
     private final BackgroundTasks tasks;
     private final Consumer<String> status;
     private final Runnable refreshSchema;
+    private final ExecutorService countExecutor = Executors.newSingleThreadExecutor(task -> {
+        Thread thread = new Thread(task, "query-count");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     private SqlService sql;
     private QueryResult result;
     private int index = -1;
     private long knownTotal = -1;
+    private Future<?> countTask;
+    private long queryGeneration;
 
     public QueryPane(BackgroundTasks tasks, Consumer<String> status, Runnable refreshSchema) {
         this.tasks = tasks;
@@ -129,7 +143,12 @@ public final class QueryPane extends BorderPane {
         layoutPlanArea();
         updatePlanButtons();
 
-        HBox buttons = new HBox(8, execute, explain, back, next, cancel, position);
+        totalLabel.setPadding(new Insets(0, 12, 0, 0));
+        totalLabel.setVisible(false);
+        totalLabel.setManaged(false);
+        Region buttonsSpacer = new Region();
+        HBox.setHgrow(buttonsSpacer, Priority.ALWAYS);
+        HBox buttons = new HBox(8, execute, explain, back, next, cancel, position, buttonsSpacer, totalLabel);
         buttons.setPadding(new Insets(0, 0, 0, 12));
         VBox top = new VBox(8, editor, buttons, errorPanel);
         top.setPadding(new Insets(0, 0, 8, 0));
@@ -164,7 +183,14 @@ public final class QueryPane extends BorderPane {
             var restricted = new LimitedCursor(current.exportCursor(), CsvExportDialog.DEFAULT_LIMIT);
             tasks.submitCancellable(cancelled ->
                 csv.export(file.toPath(), restricted, CsvOptions.defaults(), cancelled),
-                rows -> status.accept(savedMessage(file, rows, restricted.limitApplied())),
+                rows -> {
+                    var exact = current.totalRows();
+                    if (exact.isPresent() && current == result) {
+                        updateTotal(exact.getAsLong());
+                        cancelCount();
+                    }
+                    status.accept(savedMessage(file, rows, restricted.limitApplied()));
+                },
                 this::showError);
         });
     }
@@ -185,11 +211,12 @@ public final class QueryPane extends BorderPane {
         }
 
         clear();
+        final long generation = queryGeneration;
         SqlService service = sql;
         status.accept("Выполняется запрос…");
         tabs.getSelectionModel().select(resultsTab);
         tasks.submitInterruptible(() -> service.executePaged(statement, QUERY_TIMEOUT, BATCH_SIZE),
-            this::show, this::showError);
+            result -> show(result, statement, generation), this::showError);
     }
 
     private void explain() {
@@ -249,7 +276,11 @@ public final class QueryPane extends BorderPane {
             ? "Операция отменена" : "Ошибка выполнения");
     }
 
-    private void show(QueryResult result) {
+    private void show(QueryResult result, String statement, long generation) {
+        if (generation != queryGeneration) {
+            result.close();
+            return;
+        }
         var columns = result.columns();
         table.getColumns().clear();
         for (int i = 0; i < columns.size(); i++) {
@@ -278,12 +309,66 @@ public final class QueryPane extends BorderPane {
             table.getColumns().add(column);
         }
         if (columns.isEmpty()) {
+            hideTotal();
             var affected = result.rowsAffected();
             status.accept(affected.isPresent() ? "Изменено строк · " + affected.getAsLong() : "Команда выполнена");
             refreshSchema.run();
         } else {
             this.result = result;
+            startCount(statement, result, generation);
             loadPage(0);
+        }
+    }
+
+    /** Запускает подсчёт в отдельном потоке: он не блокирует листание и не занимает BackgroundTasks. */
+    private void startCount(String statement, QueryResult target, long generation) {
+        showTotalPending();
+        cancelCount();
+        SqlService service = sql;
+        if (service == null || statement == null || statement.isBlank()) {
+            return;
+        }
+        countTask = countExecutor.submit(() -> {
+            try {
+                long total = service.countRows(statement, QUERY_TIMEOUT);
+                Platform.runLater(() -> applyTotalCount(generation, target, total));
+            } catch (RuntimeException ignored) {
+                // Подсчёт вспомогательный: при ошибке или отмене листание результата продолжается.
+            }
+        });
+    }
+
+    private void applyTotalCount(long generation, QueryResult target, long total) {
+        if (generation != queryGeneration || result != target) {
+            return;
+        }
+        updateTotal(target.totalRows().orElse(total));
+    }
+
+    private void showTotalPending() {
+        totalLabel.setText("Всего строк: ...");
+        totalLabel.setVisible(true);
+        totalLabel.setManaged(true);
+    }
+
+    private void updateTotal(long total) {
+        knownTotal = total;
+        totalLabel.setText("Всего строк: " + total);
+        totalLabel.setVisible(true);
+        totalLabel.setManaged(true);
+    }
+
+    private void hideTotal() {
+        knownTotal = -1;
+        totalLabel.setText("");
+        totalLabel.setVisible(false);
+        totalLabel.setManaged(false);
+    }
+
+    private void cancelCount() {
+        if (countTask != null) {
+            countTask.cancel(true);
+            countTask = null;
         }
     }
 
@@ -313,7 +398,11 @@ public final class QueryPane extends BorderPane {
         long rowsBefore = (long) index * BATCH_SIZE;
         long from = rowsBefore + 1;
         if (shown.complete()) {
-            knownTotal = rowsBefore + rows.size();
+            var current = result;
+            long exact = current == null ? rowsBefore + rows.size()
+                : current.totalRows().orElse(rowsBefore + rows.size());
+            updateTotal(exact);
+            cancelCount();
         }
         String label = rows.isEmpty() ? "Строк нет" : "Строки " + from + "–" + (from + rows.size() - 1);
         if (shown.complete()) {
@@ -324,16 +413,23 @@ public final class QueryPane extends BorderPane {
     }
 
     public void closeResult() {
+        cancelCount();
+        queryGeneration++;
         if (result != null) {
             result.close();
             result = null;
         }
     }
 
+    public void close() {
+        closeResult();
+        countExecutor.shutdownNow();
+    }
+
     private void clear() {
         closeResult();
+        hideTotal();
         index = -1;
-        knownTotal = -1;
         position.setText("");
         errorPanel.setText("");
         lastPlan = List.of();

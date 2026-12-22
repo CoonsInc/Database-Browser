@@ -12,6 +12,7 @@ import org.databasebrowser.core.domain.Database;
 import org.databasebrowser.core.domain.SchemaChangeDraft;
 import org.databasebrowser.ui.common.BackgroundTasks;
 import org.databasebrowser.ui.common.Dialogs;
+import org.databasebrowser.ui.common.ErrorText;
 
 /** Единый путь изменения схемы: prepare в фоне, предпросмотр, apply в фоне, обновлённый снимок. */
 public final class SchemaChangeFlow {
@@ -31,7 +32,9 @@ public final class SchemaChangeFlow {
                     Stream.concat(prepared.draft().warnings().stream(), prepared.draft().errors().stream()))
                 .collect(Collectors.joining("\n"));
             if (prepared.draft().blocked()) {
-                Dialogs.preview(owner, title, messages, prepared.draft().ddl(), ButtonType.OK);
+                var failure = prepared.draft().failure();
+                Dialogs.preview(owner, title, failure == null ? messages : ErrorText.text(failure),
+                    prepared.draft().ddl(), ButtonType.OK);
                 return;
             }
             var apply = new ButtonType("Применить", ButtonBar.ButtonData.OK_DONE);
