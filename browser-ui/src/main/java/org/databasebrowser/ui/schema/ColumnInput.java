@@ -22,7 +22,7 @@ final class ColumnInput extends HBox {
         setHgrow(name, Priority.ALWAYS);
 
         type = new ChoiceBox<>(FXCollections.observableArrayList(types));
-        type.setConverter(Dialogs.labels(DataType::name));
+        type.setConverter(Dialogs.labels(t -> t.name().isEmpty() ? "Без типа" : t.name()));
         type.getSelectionModel().selectFirst();
         getChildren().addAll(name, type, notNull);
     }
@@ -43,9 +43,12 @@ final class ColumnInput extends HBox {
         name.setEditable(false);
     }
 
-    void selectType(String typeName) {
-        type.getItems().stream().filter(candidate -> candidate.name().equals(typeName))
-            .findFirst().ifPresent(type::setValue);
+    void selectType(DataType current) {
+        var selected = type.getItems().stream().filter(t -> t.name().equals(current.name())).findFirst();
+        if (selected.isEmpty()) {
+            type.getItems().add(current);
+        }
+        type.setValue(selected.orElse(current));
     }
 
     void setNotNull(boolean value) {

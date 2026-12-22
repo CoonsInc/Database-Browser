@@ -12,10 +12,12 @@ import org.databasebrowser.core.domain.error.CoreException;
 import org.databasebrowser.core.domain.error.InvalidInputException;
 import org.databasebrowser.core.domain.error.SqlExecutionException;
 import org.databasebrowser.sqlite.jdbc.SqliteErrors;
+import org.jspecify.annotations.Nullable;
 import org.sqlite.SQLiteErrorCode;
 
 /** План содержит только текст проверок, без подключения и снимка базы. */
-record SqliteVerification(String ddl, String target, List<Check> checks) implements SchemaChangeDraft.Verification {
+record SqliteVerification(String ddl, String target, List<Check> checks,
+    SqliteTableRebuild.@Nullable Plan rebuild) implements SchemaChangeDraft.Verification {
     SqliteVerification {
         checks = List.copyOf(checks);
     }

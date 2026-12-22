@@ -156,6 +156,16 @@ final class SqliteChangeValidator {
             reason = "число имён результата должно совпадать с числом столбцов запроса";
         } else if (detail.contains("default") || detail.contains("DEFAULT")) {
             reason = "проверьте DEFAULT, для существующих строк нужна константа, а для NOT NULL исключите NULL";
+        } else if (detail.contains("UNIQUE constraint failed")) {
+            reason = "после переноса появились повторяющиеся значения ключа или уникального индекса";
+        } else if (detail.contains("NOT NULL constraint failed")) {
+            reason = "после переноса обязательный столбец содержит NULL";
+        } else if (detail.contains("CHECK constraint failed")) {
+            reason = "переносимые строки нарушают CHECK";
+        } else if (detail.contains("generated column") && (detail.contains("UPDATE") || detail.contains("INSERT"))) {
+            reason = "нельзя записывать значения в вычисляемый столбец. Проверьте связанные триггеры";
+        } else if (detail.contains("cannot store") || detail.contains("datatype mismatch")) {
+            reason = "существующие значения несовместимы с новым типом столбца";
         } else if (detail.contains("UNIQUE") || detail.contains("PRIMARY KEY")) {
             reason = "измените ограничение PRIMARY KEY или UNIQUE отдельно от столбца или внутреннего индекса";
         } else if (detail.contains("virtual table")) {

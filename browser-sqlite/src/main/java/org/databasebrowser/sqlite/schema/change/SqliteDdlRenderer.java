@@ -122,7 +122,7 @@ final class SqliteDdlRenderer {
         return "CREATE TABLE " + target + " (\n    " + String.join(",\n    ", definitions) + "\n)";
     }
 
-    private static String column(Column column) {
+    static String column(Column column) {
         String type = column.type().name();
         String declared = "";
 
@@ -135,7 +135,7 @@ final class SqliteDdlRenderer {
         return identifier(column.name()) + declared + nullability + columnValue(column);
     }
 
-    private static String columnValue(Column column) {
+    static String columnValue(Column column) {
         if (column.value() != null) {
             SqliteConstraintChecks.expressions(column.value().expression(), false);
         }
@@ -156,7 +156,7 @@ final class SqliteDdlRenderer {
         return "";
     }
 
-    private static String constraint(Constraint constraint) {
+    static String constraint(Constraint constraint) {
         var kind = constraint.kind();
 
         if (!(kind instanceof SqliteConstraintKind sqliteKind)) {

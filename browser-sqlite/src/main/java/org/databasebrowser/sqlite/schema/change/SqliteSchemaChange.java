@@ -6,6 +6,7 @@ import java.util.Objects;
 import java.util.function.Supplier;
 
 import org.databasebrowser.core.domain.Column;
+import org.databasebrowser.core.domain.Constraint;
 import org.databasebrowser.core.domain.Database;
 import org.databasebrowser.core.domain.Index;
 import org.databasebrowser.core.domain.SchemaChangeDraft;
@@ -32,6 +33,7 @@ public final class SqliteSchemaChange implements SchemaChange {
     private final SQLiteConnection connection;
     private final SqliteSchemaCatalog catalog;
     private final SqliteChangeValidator validator;
+    private final Supplier<Database> snapshot;
 
     public SqliteSchemaChange(SQLiteConnection connection, SqliteSchemaCatalog catalog) {
         this(connection, catalog, () -> new SqliteSchemaReader(connection, catalog).read());
@@ -40,6 +42,7 @@ public final class SqliteSchemaChange implements SchemaChange {
     private SqliteSchemaChange(SQLiteConnection connection, SqliteSchemaCatalog catalog, Supplier<Database> snapshot) {
         this.connection = connection;
         this.catalog = catalog;
+        this.snapshot = snapshot;
         validator = new SqliteChangeValidator(connection, catalog, snapshot);
     }
 
@@ -65,6 +68,53 @@ public final class SqliteSchemaChange implements SchemaChange {
     public SchemaChangeDraft prepareAddColumn(String schema, String table, Column column) {
         return single(() -> SqliteDdlRenderer.addColumn(schema, table, column),
             "столбец " + table + "." + column.name(), () -> validator.addColumn(schema, table, column));
+    }
+
+    @Override
+    public SchemaChangeDraft prepareAlterColumn(String schema, String table, String columnName, Column updated) {
+        return rebuild(schema, table, change -> change.alter(columnName, updated));
+    }
+
+    @Override
+    public SchemaChangeDraft prepareAddConstraint(String schema, String table, Constraint constraint) {
+        return rebuild(schema, table, change -> change.add(constraint));
+    }
+
+    @Override
+    public SchemaChangeDraft prepareDropConstraint(String schema, Table table, int constraintIndex) {
+        return rebuild(schema, table.name(), change -> change.drop(constraintIndex));
+    }
+
+    @FunctionalInterface
+    private interface RebuildOperation {
+        SqliteTableRebuild.Plan plan(SqliteTableRebuild change) throws SQLException;
+    }
+
+    private SchemaChangeDraft rebuild(String schema, String table, RebuildOperation operation) {
+        Object revision = catalog.databaseVersion();
+        String ddl = "";
+        String target = "таблицу " + table;
+        try {
+            if (!validator.safeConfiguration() || catalog.pragma("ignore_check_constraints") != 0) {
+                return blocked(ddl, revision, "Включите проверку FK и CHECK, выключите writable_schema и legacy_alter_table");
+            }
+            var database = snapshot.get();
+            var plan = operation.plan(new SqliteTableRebuild(connection, database, schema, table));
+            var commands = plan.commands();
+            ddl = String.join(";\n\n", commands);
+            for (var command : commands) {
+                new SqliteStatements(command).validateSingleStatement();
+            }
+            validator.compile(plan.create());
+            var checks = new SqliteDependencyValidator(database, connection).rebuild(schema, table, plan.generatedColumn());
+            checks.add(SqliteVerification.Check.select(schema, table, target, 0));
+            var verification = new SqliteVerification(ddl, target, checks, plan);
+            return new SchemaChangeDraft(ddl, plan.warnings(), List.of(), revision, verification);
+        } catch (InvalidInputException e) {
+            return blocked(ddl, revision, e.getMessage());
+        } catch (SQLException e) {
+            return blocked(ddl, revision, SqliteChangeValidator.diagnostic(target, e));
+        }
     }
 
     @Override
@@ -126,7 +176,41 @@ public final class SqliteSchemaChange implements SchemaChange {
         if (!(draft.verification() instanceof SqliteVerification verification) || !verification.ddl().equals(draft.ddl())) {
             throw new InvalidInputException("Для этого DDL необходим новый предпросмотр SQLite");
         }
-        var commands = new SqliteStatements(draft.ddl()).script();
+        if (verification.rebuild() == null) {
+            transaction(draft, verification, new SqliteStatements(draft.ddl()).script());
+            return;
+        }
+        try {
+            if (!validator.safeConfiguration() || catalog.pragma("ignore_check_constraints") != 0) {
+                throw new ConflictException(CONFLICT_MESSAGE);
+            }
+            // DROP старой таблицы не должен запускать ON DELETE. SQLite меняет foreign_keys только вне транзакции.
+            try {
+                connection.getDatabase().exec("PRAGMA foreign_keys=OFF", false);
+                connection.getDatabase().exec("PRAGMA legacy_alter_table=ON", false);
+                transaction(draft, verification, List.of());
+            } finally {
+                restoreConfiguration();
+            }
+        } catch (SQLException e) {
+            throw SqliteErrors.sqlFailure(e);
+        }
+    }
+
+    private void restoreConfiguration() {
+        try {
+            connection.getDatabase().exec("PRAGMA foreign_keys=ON", false);
+            connection.getDatabase().exec("PRAGMA legacy_alter_table=OFF", false);
+            if (validator.safeConfiguration()) return;
+        } catch (SQLException e) {
+            var failure = new ChangeOutcomeUnknownException("Не удалось восстановить настройки SQLite. Переподключитесь к базе");
+            failure.addSuppressed(e);
+            throw failure;
+        }
+        throw new ChangeOutcomeUnknownException("Проверьте настройки SQLite и переподключитесь к базе");
+    }
+
+    private void transaction(SchemaChangeDraft draft, SqliteVerification verification, List<SqliteStatements.Command> commands) {
         var db = connection.getDatabase();
 
         try {
@@ -140,14 +224,21 @@ public final class SqliteSchemaChange implements SchemaChange {
         }
 
         try {
-            if (!Objects.equals(draft.revision(), catalog.databaseVersion()) || !validator.safeConfiguration()) {
+            var rebuild = verification.rebuild();
+            boolean configured = rebuild == null ? validator.safeConfiguration()
+                : catalog.pragma("foreign_keys") == 0 && catalog.pragma("legacy_alter_table") == 1
+                    && catalog.pragma("writable_schema") == 0 && catalog.pragma("ignore_check_constraints") == 0;
+            if (!Objects.equals(draft.revision(), catalog.databaseVersion()) || !configured) {
                 throw new ConflictException(CONFLICT_MESSAGE);
             }
 
-            for (var command : commands) {
-                db.exec(command.sql(), false);
+            if (rebuild != null) {
+                rebuild.execute(connection);
+            } else {
+                for (var command : commands) {
+                    db.exec(command.sql(), false);
+                }
             }
-
             verification.verify(connection);
             db.exec("COMMIT", false);
         } catch (SQLException | RuntimeException e) {
@@ -196,7 +287,7 @@ public final class SqliteSchemaChange implements SchemaChange {
             if (commands.size() == 1) {
                 validator.compile(commands.getFirst());
             }
-            var verification = new SqliteVerification(ddl, target, check.validate());
+            var verification = new SqliteVerification(ddl, target, check.validate(), null);
 
             return new SchemaChangeDraft(ddl, warnings, List.of(), revision, verification);
         } catch (ConflictException | UnsupportedFeatureException e) {

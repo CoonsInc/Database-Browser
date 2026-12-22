@@ -124,6 +124,14 @@ final class SqliteDependencyValidator {
                 .findFirst().orElseThrow(SqliteDependencyValidator::stale);
             checkColumn(table, column);
         }
+        return dependents(namespace, name, column, column == null);
+    }
+
+    List<Check> rebuild(String namespace, String name, String generatedColumn) throws SQLException {
+        return dependents(namespace, name, generatedColumn, false);
+    }
+
+    private List<Check> dependents(String namespace, String name, String column, boolean removingObject) throws SQLException {
         var checks = new ArrayList<Check>();
         for (var schema : snapshot.schemas()) {
             for (var trigger : schema.unattachedTriggers()) {
@@ -138,21 +146,21 @@ final class SqliteDependencyValidator {
                 }
                 if ((local || sameIdentifier(schema.name(), "temp")) && candidate(view.query(), name)) {
                     String object = "представление " + view.name();
-                    if (column == null && !mentions(view.query(), "WITH")
+                    if (removingObject && !mentions(view.query(), "WITH")
                         && references(schema.name(), ObjectKind.VIEW, view.name(), namespace, name)) {
                         dependency(name, object);
                     }
                     track(checks, Check.select(schema.name(), view.name(), object, view.columns().size()));
                 }
-                triggers(checks, schema.name(), view.name(), view.columns(), view.triggers(), namespace, name, column);
+                triggers(checks, schema.name(), view.name(), view.columns(), view.triggers(), namespace, name, column, removingObject);
             }
             for (var table : schema.tables()) {
-                if (table.triggers().isEmpty() || (column == null && local && sameIdentifier(table.name(), name))) {
+                if (table.triggers().isEmpty() || (removingObject && local && sameIdentifier(table.name(), name))) {
                     continue;
                 }
                 var fields = table.columns().stream().filter(c -> !(c.value() instanceof GeneratedValue))
                     .map(c -> c.name()).toList();
-                triggers(checks, schema.name(), table.name(), fields, table.triggers(), namespace, name, column);
+                triggers(checks, schema.name(), table.name(), fields, table.triggers(), namespace, name, column, removingObject);
             }
         }
         return checks;
@@ -165,7 +173,7 @@ final class SqliteDependencyValidator {
     }
 
     private void triggers(List<Check> checks, String schema, String owner, List<String> fields, List<Trigger> triggers,
-        String namespace, String target, String column) throws SQLException {
+        String namespace, String target, String column, boolean removingObject) throws SQLException {
         for (var trigger : triggers) {
             if (!sameIdentifier(trigger.sourceSchema(), namespace) && !sameIdentifier(trigger.sourceSchema(), "temp")) {
                 continue;
@@ -175,7 +183,7 @@ final class SqliteDependencyValidator {
                 continue;
             }
             String object = "триггер " + trigger.name();
-            if (column == null && references(trigger.sourceSchema(), ObjectKind.TRIGGER, trigger.name(), namespace, target)) {
+            if (removingObject && references(trigger.sourceSchema(), ObjectKind.TRIGGER, trigger.name(), namespace, target)) {
                 dependency(target, object);
             }
             String relation = qualified(schema, owner);
