@@ -43,11 +43,17 @@ public final class SqliteSchemaCatalog {
 
     private record NamespaceVersion(String name, String file, long schema, long data) {}
 
-    private record Snapshot(List<NamespaceVersion> databases, long tempSchema, long changes) {}
+    private record Snapshot(Object generation, List<NamespaceVersion> databases, long tempSchema, long changes) {}
 
-    record DatabaseFile(String name, String file) {}
+    public record DatabaseFile(String name, String file) {}
 
     private final SQLiteConnection connection;
+    // Версии и пути могут совпадать у разных сессий и при повторном ATTACH под тем же именем.
+    private Object generation = new Object();
+
+    public void attachmentsChanged() {
+        generation = new Object();
+    }
 
     public SqliteSchemaCatalog(SQLiteConnection connection) {
         this.connection = connection;
@@ -86,13 +92,13 @@ public final class SqliteSchemaCatalog {
 
             long changes = includeData ? connection.getDatabase().total_changes() : 0;
 
-            return new Snapshot(List.copyOf(versions), tempSchema, changes);
+            return new Snapshot(generation, List.copyOf(versions), tempSchema, changes);
         } catch (SQLException e) {
             throw SqliteErrors.sqlFailure(e);
         }
     }
 
-    List<DatabaseFile> databases() throws SQLException {
+    public List<DatabaseFile> databases() throws SQLException {
         List<DatabaseFile> databases = new ArrayList<>();
 
         try (var statement = connection.createStatement(); var rows = statement.executeQuery("PRAGMA database_list")) {

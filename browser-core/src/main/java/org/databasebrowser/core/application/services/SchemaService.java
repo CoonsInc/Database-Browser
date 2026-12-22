@@ -93,7 +93,8 @@ public final class SchemaService {
         }
         var warnings = new ArrayList<>(draft.warnings());
         warnings.addAll(validator.warnings());
-        return new SchemaChangeDraft(draft.ddl(), warnings, draft.errors(), draft.revision(), draft.verification());
+        return new SchemaChangeDraft(draft.ddl(), warnings, draft.errors(), draft.revision(),
+            draft.verification(), draft.failure());
     }
 
     public SchemaChangeDraft prepareCreateTable(Table table) {

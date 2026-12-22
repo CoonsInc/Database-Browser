@@ -2,6 +2,7 @@ package org.databasebrowser.sqlite.schema.change;
 
 import static org.databasebrowser.sqlite.schema.change.SqliteConstraintChecks.qualified;
 import static org.databasebrowser.sqlite.sql.SqliteIdentifiers.sameIdentifier;
+import static org.databasebrowser.sqlite.sql.SqliteIdentifiers.strictIdentifiers;
 
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -53,7 +54,7 @@ final class SqliteChangeValidator {
     }
 
     void compile(String sql) throws SQLException {
-        try (var prepared = connection.prepareStatement("EXPLAIN " + sql)) {
+        try (var prepared = connection.prepareStatement("EXPLAIN " + strictIdentifiers(sql, null))) {
             // Компиляция на исходном подключении учитывает его настройки и доступные функции.
         }
     }
@@ -108,16 +109,16 @@ final class SqliteChangeValidator {
     List<Check> view(String schema, View view, boolean replace) throws SQLException {
         available(view.name());
         // Вне VIEW имена могут разрешаться в temp или в другой подключённой базе.
+        String object = "представление " + view.name();
+        var checks = new ArrayList<Check>();
+        checks.add(Check.select(schema, view.name(), object, view.columns().size()));
         if (!replace && sameIdentifier(schema, "main") && snapshot.get().schemas().stream().allMatch(s ->
             sameIdentifier(s.name(), "main") || (s.tables().isEmpty() && s.views().isEmpty()))) {
-            new Check("представление " + view.name(), view.query(), view.columns().size()).compile(connection);
+            new Check(object, strictIdentifiers(view.query(), null), view.columns().size()).compile(connection);
+        } else {
+            Check.strictView(checks, schema, view, null);
         }
-        var result = Check.select(schema, view.name(), "представление " + view.name(), view.columns().size());
-        if (!replace) {
-            return List.of(result);
-        }
-        var checks = new ArrayList<>(dependencies().drop(schema, view.name(), null));
-        checks.addFirst(result);
+        if (replace) checks.addAll(dependencies().drop(schema, view.name(), null));
         return checks;
     }
 

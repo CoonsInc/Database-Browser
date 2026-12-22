@@ -11,6 +11,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.databasebrowser.core.domain.error.AdapterFailureException;
 import org.databasebrowser.core.domain.error.ConflictException;
 import org.databasebrowser.core.domain.error.ConnectionException;
 import org.databasebrowser.core.domain.error.CoreException;
@@ -292,5 +293,18 @@ class BrowserLifecycleTest {
             java.util.concurrent.locks.LockSupport.parkNanos(100_000);
         }
         assertTrue(Thread.currentThread().isInterrupted());
+    }
+
+    @Test
+    void unexpectedSqlFailureRetainsTheOriginalCause() {
+        var adapter = new TestAdapter();
+        var original = new IllegalStateException("driver");
+        adapter.executor = (sql, timeout, parameters) -> { throw original; };
+        try (var connections = TestAdapter.browser(values -> adapter);
+             var session = connections.open("test", "one", List.of())) {
+            var failure = assertThrows(AdapterFailureException.class,
+                () -> session.sql().execute("SELECT 1", Duration.ofSeconds(1)));
+            assertSame(original, failure.getCause());
+        }
     }
 }

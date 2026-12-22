@@ -5,23 +5,53 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
 import java.util.OptionalLong;
+import java.util.function.LongSupplier;
 
 import org.databasebrowser.core.domain.error.ChangeOutcomeUnknownException;
 import org.databasebrowser.core.domain.error.UnsupportedFeatureException;
 import org.databasebrowser.core.domain.sql.SqlCursor;
 import org.databasebrowser.core.port.SqlExecutor;
+import org.databasebrowser.sqlite.schema.read.SqliteSchemaCatalog;
 import org.databasebrowser.sqlite.sql.SqliteStatements;
 import org.databasebrowser.sqlite.sql.SqliteStatements.Command;
 
 import org.jspecify.annotations.Nullable;
 import org.sqlite.SQLiteConnection;
 
-public final class SqliteQueryExecutor implements SqlExecutor {
+public final class SqliteQueryExecutor implements SqlExecutor, AutoCloseable {
 
     private final SQLiteConnection connection;
+    private final SqliteSchemaCatalog catalog;
+    private final SqliteScalarReader reader = new SqliteScalarReader();
 
     public SqliteQueryExecutor(SQLiteConnection connection) {
+        this(connection, new SqliteSchemaCatalog(connection));
+    }
+
+    public SqliteQueryExecutor(SQLiteConnection connection, SqliteSchemaCatalog catalog) {
+        this.catalog = catalog;
         this.connection = connection;
+    }
+
+    @Override
+    public String singleSelect(String sql) {
+        return new SqliteStatements(sql).singleSelect();
+    }
+
+    @Override
+    public LongSupplier prepareReadOnlyScalar(String sql, Duration timeout) {
+        synchronized (connection) {
+            try {
+                return reader.prepare(connection, catalog.databases(), singleSelect(sql), timeout);
+            } catch (SQLException e) {
+                throw SqliteErrors.sqlFailure(e);
+            }
+        }
+    }
+
+    @Override
+    public void close() throws SQLException {
+        reader.close();
     }
 
     @Override
@@ -52,6 +82,9 @@ public final class SqliteQueryExecutor implements SqlExecutor {
             progress.checkStopped();
 
             if (!statement.execute()) {
+                if (statements.changesAttachments()) {
+                    catalog.attachmentsChanged();
+                }
                 var affected = command.writesRows()
                     ? OptionalLong.of(connection.getDatabase().changes()) : OptionalLong.empty();
                 statement.close();
@@ -132,7 +165,7 @@ public final class SqliteQueryExecutor implements SqlExecutor {
             }
 
             var failure = new ChangeOutcomeUnknownException("Не удалось подтвердить откат SQL-скрипта");
-            failure.addSuppressed(error);
+            failure.initCause(error);
             failure.addSuppressed(SqliteErrors.sqlFailure(cleanup));
 
             throw failure;

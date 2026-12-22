@@ -4,6 +4,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.BooleanSupplier;
 
 import org.databasebrowser.core.domain.error.BusyTimeoutException;
 import org.databasebrowser.core.domain.error.CoreException;
@@ -24,14 +25,20 @@ final class SqliteProgress extends ProgressHandler implements AutoCloseable {
     private final Duration timeout;
     private final long started = System.nanoTime();
     private final int busyTimeout;
+    private final BooleanSupplier closing;
 
     SqliteProgress(SQLiteConnection connection, Duration timeout) {
         this(connection, timeout, true);
     }
 
     SqliteProgress(SQLiteConnection connection, Duration timeout, boolean manageBusyTimeout) {
+        this(connection, timeout, manageBusyTimeout, () -> false);
+    }
+
+    SqliteProgress(SQLiteConnection connection, Duration timeout, boolean manageBusyTimeout, BooleanSupplier closing) {
         this.connection = connection;
         this.timeout = timeout;
+        this.closing = closing;
         checkStopped();
 
         try {
@@ -107,14 +114,18 @@ final class SqliteProgress extends ProgressHandler implements AutoCloseable {
 
         if (code == SQLiteErrorCode.SQLITE_INTERRUPT || code == SQLiteErrorCode.SQLITE_BUSY
             || code == SQLiteErrorCode.SQLITE_LOCKED) {
-            checkStopped(error.getErrorCode(), error.getSQLState());
+            try {
+                checkStopped(error.getErrorCode(), error.getSQLState());
+            } catch (CoreException stopped) {
+                throw stopped.withCause(error);
+            }
         }
 
         return SqliteErrors.sqlFailure(error);
     }
 
     private boolean cancelled() {
-        return Thread.currentThread().isInterrupted();
+        return closing.getAsBoolean() || Thread.currentThread().isInterrupted();
     }
 
     private boolean timedOut() {

@@ -3,6 +3,7 @@ package org.databasebrowser.sqlite;
 import static org.databasebrowser.sqlite.domain.constraints.SqliteConstraintKind.*;
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -400,5 +401,87 @@ class SchemaValidationTest {
         assertThrows(CoreException.class, () -> schema.applyChange(changed));
         assertTrue(schema.exportDdl().isBlank());
         apply(draft);
+    }
+
+    @Test
+    void quotedUnknownColumnsAreNotStringLiteralsInDesigner() {
+        sql("CREATE TABLE t(a,b)");
+        reject(() -> schema.prepareCreateIndex("main", "t", new Index("ix", "\"missing\"", false, null, null)), "missing");
+        reject(() -> schema.prepareAddConstraint("main", "t",
+            new Constraint("ck", CHECK.withExpression("\"missing\" > 0"))), "missing");
+        reject(() -> schema.prepareCreateView("main", view("bad", "SELECT \"missing\" FROM t")), "missing");
+        apply(schema.prepareCreateView("main", view("good", "SELECT \"a\" AS \"missing\", 'missing' AS x FROM t")));
+        assertEquals("missing", scalar("SELECT \"missing\""));
+    }
+
+    @Test
+    void droppingColumnCannotTurnViewFieldIntoLiteral() {
+        sql("CREATE TABLE t(a,b,spare)");
+        sql("INSERT INTO t VALUES (1,'important',3)");
+        sql("CREATE VIEW v AS SELECT \"b\", 'spare' AS label FROM t /* spare */");
+        rollback(schema.prepareDropColumn("main", "t", "b"), "представление v");
+        assertEquals("important", scalar("SELECT b FROM v"));
+        apply(schema.prepareDropColumn("main", "t", "spare"));
+    }
+
+    @Test
+    void preservesDatabaseDetailsDuringPreviewAndApply() {
+        sql("CREATE TABLE t(a)");
+        var bad = schema.prepareCreateView("main", view("bad", "SELECT missing FROM t"));
+        assertTrue(bad.blocked());
+        assertNotNull(bad.failure());
+        assertInstanceOf(SQLException.class, bad.failure().getCause());
+        assertTrue(bad.failure().getCause().getMessage().contains("missing"));
+        sql("CREATE VIEW v AS SELECT a FROM t");
+        var change = schema.prepareReplaceView("main", view("v", "SELECT missing FROM t"));
+        var failure = assertThrows(CoreException.class, () -> schema.applyChange(change));
+        assertInstanceOf(SQLException.class, failure.getCause());
+        assertTrue(failure.getCause().getMessage().contains("missing"));
+    }
+
+    @Test
+    void sqlErrorsKeepDriverCauseAndExplainCommonFailures() {
+        sql("CREATE TABLE categories(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, "
+            + "parent REFERENCES categories(id), CONSTRAINT positive CHECK(id>0))");
+        sql("INSERT INTO categories VALUES(1,'private_value',NULL)");
+        var duplicate = sqlError("INSERT INTO categories VALUES(2,'private_value',NULL)", "categories.name");
+        assertTrue(duplicate.getCause().getMessage().contains("UNIQUE constraint failed: categories.name"));
+        assertFalse(duplicate.getMessage().contains("private_value"));
+        sqlError("INSERT INTO categories VALUES(1,'x',NULL)", "первичный ключ");
+        sqlError("INSERT INTO categories VALUES(2,NULL,NULL)", "обязательный");
+        sqlError("INSERT INTO categories VALUES(2,'x',7)", "внешний ключ");
+        sqlError("INSERT INTO categories VALUES(-1,'x',NULL)", "CHECK");
+        sqlError("SELECT * FROM absent", "absent");
+        sqlError("SELECT missing FROM categories", "missing");
+        sqlError("SELECT FROM categories", "Синтаксическая");
+    }
+
+    private CoreException sqlError(String query, String expected) {
+        var error = assertThrows(CoreException.class, () -> sql(query));
+        var jdbc = assertInstanceOf(SQLException.class, error.getCause());
+        assertEquals(jdbc.getErrorCode(), error.vendorCode());
+        assertEquals(jdbc.getSQLState(), error.sqlState());
+        assertTrue(error.getMessage().contains(expected), error::getMessage);
+        return error;
+    }
+
+    @Test
+    void validatesQuotedPredicatesAndChecksWithoutChangingLiterals() {
+        reject(() -> schema.prepareCreateTable(table(List.of(column("a")),
+            new Constraint("ck", CHECK.withExpression("\"missing\" > 0")))), "missing");
+        sql("CREATE TABLE t(a, \"an\"\"odd`name\")");
+        reject(() -> schema.prepareCreateIndex("main", "t",
+            new Index("ix", "a", false, "\"missing\" IS NOT NULL", null)), "missing");
+        apply(schema.prepareCreateIndex("main", "t",
+            new Index("ix", "\"an\"\"odd`name\"", false, "a <> '\"missing\"' /* \"b\" */", null)));
+    }
+
+    @Test
+    void quotedViewsResolveWithinTargetSchemaAndLeaveNoProbe() {
+        sql("CREATE TABLE t(a)");
+        sql("CREATE TEMP TABLE t(b)");
+        rollback(schema.prepareCreateView("main", view("bad", "SELECT \"b\" FROM t")), "не найдены");
+        apply(schema.prepareCreateView("main", view("good", "SELECT \"a\" FROM t")));
+        assertEquals("0", scalar("SELECT count(*) FROM sqlite_schema WHERE name GLOB 'dbbrowser_view_*'").toString());
     }
 }
