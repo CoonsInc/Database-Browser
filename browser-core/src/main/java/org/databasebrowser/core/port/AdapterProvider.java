@@ -9,6 +9,10 @@ public interface AdapterProvider extends AutoCloseable {
         return false;
     }
 
+    default TransactionManager transactions() {
+        return TransactionManager.AUTO_ONLY;
+    }
+
     SchemaReader schema();
 
     SqlExecutor sql();

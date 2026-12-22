@@ -9,6 +9,7 @@ import org.databasebrowser.core.port.SchemaChange;
 import org.databasebrowser.core.port.SchemaReader;
 import org.databasebrowser.core.port.SqlExecutor;
 import org.databasebrowser.core.port.Vocabulary;
+import org.databasebrowser.core.port.TransactionManager;
 import org.databasebrowser.sqlite.jdbc.SqliteErrors;
 import org.databasebrowser.sqlite.jdbc.SqliteQueryExecutor;
 import org.databasebrowser.sqlite.jdbc.SqliteQueryPlanReader;
@@ -64,6 +65,11 @@ final class SqliteAdapter implements AdapterProvider {
     @Override
     public SchemaReader schema() {
         return schema;
+    }
+
+    @Override
+    public TransactionManager transactions() {
+        return queries.transactions();
     }
 
     @Override

@@ -185,6 +185,9 @@ public final class SchemaService {
     }
 
     public void applyChange(SchemaChangeDraft draft) {
-        session.run(adapter -> adapter.schemaChange().apply(draft));
+        session.run(adapter -> {
+            session.requireNoTransaction("Сначала зафиксируйте или откатите изменения данных");
+            adapter.schemaChange().apply(draft);
+        });
     }
 }

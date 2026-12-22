@@ -4,8 +4,11 @@ import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import org.databasebrowser.core.domain.error.ChangeOutcomeUnknownException;
+import org.databasebrowser.core.domain.error.ConflictException;
 import org.databasebrowser.core.domain.error.SessionClosedException;
 import org.databasebrowser.core.domain.sql.SqlCursor;
+import org.databasebrowser.core.domain.sql.TransactionState;
 import org.databasebrowser.core.port.AdapterProvider;
 import org.jspecify.annotations.Nullable;
 
@@ -25,6 +28,9 @@ public final class DatabaseSession implements AutoCloseable {
     <T> T execute(Function<AdapterProvider, T> operation) {
         synchronized (lock) {
             checkOpen();
+            if (provider.transactions().state() == TransactionState.UNKNOWN) {
+                throw new ChangeOutcomeUnknownException("Состояние транзакции неизвестно. Переподключитесь к базе");
+            }
             return operation.apply(provider);
         }
     }
@@ -64,7 +70,21 @@ public final class DatabaseSession implements AutoCloseable {
         }
     }
 
-    private void closeCursor() {
+    TransactionState transactionState() {
+        synchronized (lock) {
+            checkOpen();
+            return provider.transactions().state();
+        }
+    }
+
+    void requireNoTransaction(String message) {
+        if (transactionState() == TransactionState.MANUAL_ACTIVE) {
+            throw new ConflictException(message);
+        }
+    }
+
+    void closeCursor() {
+        assert Thread.holdsLock(lock);
         if (current != null) {
             current.closeSource();
             current = null;
@@ -87,10 +107,14 @@ public final class DatabaseSession implements AutoCloseable {
 
     @Override
     public void close() {
+        closeWithReport();
+    }
+
+    public boolean closeWithReport() {
         closing = true;
         synchronized (lock) {
             if (closed) {
-                return;
+                return false;
             }
 
             RuntimeException failure = null;
@@ -99,7 +123,20 @@ public final class DatabaseSession implements AutoCloseable {
             } catch (RuntimeException e) {
                 failure = e;
             }
+            boolean rolledBack = false;
             if (!providerClosed) {
+                try {
+                    var transactions = provider.transactions();
+                    if (transactions.state() == TransactionState.MANUAL_ACTIVE) {
+                        transactions.rollback();
+                        rolledBack = true;
+                    } else if (transactions.state() == TransactionState.UNKNOWN) {
+                        throw new ChangeOutcomeUnknownException("Не удалось подтвердить результат транзакции при закрытии");
+                    }
+                } catch (RuntimeException e) {
+                    if (failure == null) failure = e;
+                    else failure.addSuppressed(e);
+                }
                 try {
                     provider.close();
                     providerClosed = true;
@@ -112,10 +149,11 @@ public final class DatabaseSession implements AutoCloseable {
                 }
             }
 
+            closed = providerClosed && current == null;
             if (failure != null) {
                 throw failure;
             }
-            closed = true;
+            return rolledBack;
         }
     }
 }

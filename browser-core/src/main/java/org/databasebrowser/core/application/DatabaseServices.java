@@ -1,6 +1,7 @@
 package org.databasebrowser.core.application;
 
 import java.util.function.Supplier;
+import org.databasebrowser.core.application.services.TransactionService;
 import org.databasebrowser.core.application.services.DatabaseSession;
 import org.databasebrowser.core.application.services.SchemaService;
 import org.databasebrowser.core.application.services.SqlService;
@@ -13,6 +14,7 @@ public final class DatabaseServices implements AutoCloseable {
     private final String displayName;
     private final String adapterName;
     private final DatabaseSession session;
+    private final TransactionService transactions;
     private final SqlService sql;
     private final SchemaService schema;
     private final VocabularyService vocabulary;
@@ -26,6 +28,7 @@ public final class DatabaseServices implements AutoCloseable {
         this.displayName = displayName;
         this.adapterName = adapterName;
         session = new DatabaseSession(provider);
+        transactions = new TransactionService(session);
         sql = new SqlService(session, storageFactory);
         schema = new SchemaService(session, textFiles);
         vocabulary = new VocabularyService(session);
@@ -41,6 +44,16 @@ public final class DatabaseServices implements AutoCloseable {
 
     public boolean checkConnection() {
         return session.checkConnection();
+    }
+
+    public TransactionService transactions() {
+        return transactions;
+    }
+
+    public record CloseReport(boolean rolledBack) {}
+
+    public CloseReport closeWithReport() {
+        return new CloseReport(session.closeWithReport());
     }
 
     public SqlService sql() {

@@ -117,7 +117,7 @@ final class SqliteProgress extends ProgressHandler implements AutoCloseable {
             try {
                 checkStopped(error.getErrorCode(), error.getSQLState());
             } catch (CoreException stopped) {
-                throw stopped.withCause(error);
+                return stopped.withCause(error);
             }
         }
 
