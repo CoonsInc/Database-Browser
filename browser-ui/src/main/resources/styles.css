@@ -24,6 +24,21 @@
     -fx-padding: 6 10;
 }
 
+/* Полоса ручных транзакций: режим, состояние и кнопки фиксации/отката. */
+.transaction-bar {
+    -fx-padding: 0 0 0 12;
+    -fx-alignment: center-left;
+}
+
+.transaction-state {
+    -fx-text-fill: #5c6b79;
+}
+
+.transaction-state-active {
+    -fx-text-fill: #b35c00;
+    -fx-font-weight: bold;
+}
+
 /* Строка статуса: индикатор прогресса + текст. */
 .status-bar {
     -fx-alignment: center-left;

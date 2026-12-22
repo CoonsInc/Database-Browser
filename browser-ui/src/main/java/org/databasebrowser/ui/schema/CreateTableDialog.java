@@ -1,6 +1,7 @@
 package org.databasebrowser.ui.schema;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import javafx.beans.binding.Bindings;
 import javafx.event.ActionEvent;
@@ -25,7 +26,8 @@ public final class CreateTableDialog {
     private CreateTableDialog() {}
 
     /** Собирает описание таблицы; подготовку DDL и предпросмотр делает {@link SchemaChangeFlow}. */
-    public static Optional<Table> show(Window owner, List<DataType> types, List<ConstraintKind> kinds) {
+    public static Optional<Table> show(Window owner, List<DataType> types, List<ConstraintKind> kinds,
+        Map<String, List<String>> referenceTables) {
         Dialog<Table> dialog = new Dialog<>();
         dialog.initOwner(owner);
         dialog.setTitle("Создать таблицу");
@@ -53,7 +55,7 @@ public final class CreateTableDialog {
         Button addConstraint = new Button("Добавить ограничение…");
         addConstraint.setOnAction(event -> ConstraintEditor.show(dialog.getDialogPane().getScene().getWindow(),
             kinds, columnInputs(columns).stream().map(ColumnInput::columnName)
-                .filter(columnName -> !columnName.isBlank()).distinct().toList())
+                .filter(columnName -> !columnName.isBlank()).distinct().toList(), referenceTables)
             .ifPresent(constraints.getItems()::add));
         Button removeConstraint = new Button("Убрать ограничение");
         removeConstraint.disableProperty().bind(constraints.getSelectionModel().selectedItemProperty().isNull());
