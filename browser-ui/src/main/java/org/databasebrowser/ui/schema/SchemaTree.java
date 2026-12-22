@@ -7,9 +7,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import javafx.scene.control.ScrollBar;
 import javafx.scene.control.TreeCell;
 import javafx.scene.control.TreeItem;
 import javafx.scene.control.TreeView;
+import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.text.Text;
 import org.databasebrowser.core.domain.Column;
@@ -72,7 +74,16 @@ public final class SchemaTree extends TreeView<SchemaTree.Node> {
         }
 
         String key(String parentKey) {
-            return parentKey + "/" + kind + ":" + label;
+            return parentKey + "/" + kind + ":" + keyLabel();
+        }
+
+        /** Число в подписи папки («Индексы (2)») меняется при обновлении схемы — в ключе его не учитываем. */
+        private String keyLabel() {
+            if (kind != Kind.TABLES && kind != Kind.VIEWS && kind != Kind.FOLDER) {
+                return label;
+            }
+            int marker = label.lastIndexOf(" (");
+            return marker > 0 ? label.substring(0, marker) : label;
         }
     }
 
@@ -97,7 +108,34 @@ public final class SchemaTree extends TreeView<SchemaTree.Node> {
                 getSelectionModel().select(cell.getIndex());
             }
         });
+        // Нажатие по пустому месту дерева сразу снимает выбор (панель скрывается) и гасится,
+        // чтобы TreeView не успевал выделить строку на мгновение до отпускания кнопки.
+        addEventFilter(MouseEvent.MOUSE_PRESSED, event -> {
+            if (event.getButton() == MouseButton.PRIMARY
+                && !insideCell(event.getTarget()) && !insideScrollBar(event.getTarget())) {
+                getSelectionModel().clearSelection();
+                event.consume();
+            }
+        });
         clear();
+    }
+
+    private boolean insideCell(Object target) {
+        return inside(target, node -> node instanceof TreeCell<?> cell && cell.getTreeItem() != null);
+    }
+
+    private boolean insideScrollBar(Object target) {
+        return inside(target, node -> node instanceof ScrollBar);
+    }
+
+    private boolean inside(Object target, java.util.function.Predicate<javafx.scene.Node> match) {
+        for (var node = target instanceof javafx.scene.Node value ? value : null;
+             node != null && node != this; node = node.getParent()) {
+            if (match.test(node)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public void clear() {
@@ -120,18 +158,22 @@ public final class SchemaTree extends TreeView<SchemaTree.Node> {
             var namespace = branch(expanded, rootKey, schemaNode, true);
             var schemaKey = schemaNode.key(rootKey);
             var schemaName = schemaObject.name();
+            // Ключи вложенных узлов строятся от фактических родителей (папок), как и в expandedKeys.
+            var tablesKey = Node.of(Kind.TABLES, "Таблицы", schemaName).key(schemaKey);
             var tableNodes = schemaObject.tables().stream()
-                .map(table -> tableNode(expanded, schemaKey, schemaName, table)).toList();
+                .map(table -> tableNode(expanded, tablesKey, schemaName, table)).toList();
             addFolder(expanded, namespace, schemaKey, Kind.TABLES, schemaName, "Таблицы", tableNodes);
+            var viewsKey = Node.of(Kind.VIEWS, "Представления", schemaName).key(schemaKey);
             var viewNodes = schemaObject.views().stream().map(view -> {
                 var viewNode = Node.view(schemaName, view);
-                var node = leaf(viewNode);
-                addFolder(expanded, node, viewNode.key(schemaKey), Kind.FOLDER, schemaName, "Триггеры",
+                var node = branch(expanded, viewsKey, viewNode, false);
+                var viewKey = viewNode.key(viewsKey);
+                addFolder(expanded, node, viewKey, Kind.FOLDER, schemaName, "Триггеры",
                     view.triggers().stream()
                         .map(trigger -> leaf(Node.trigger(schemaName, trigger))).toList());
                 return node;
             }).toList();
-            addFolder(expanded, namespace, rootKey, Kind.VIEWS, schemaName, "Представления", viewNodes);
+            addFolder(expanded, namespace, schemaKey, Kind.VIEWS, schemaName, "Представления", viewNodes);
             schemaObject.unattachedTriggers().forEach(trigger ->
                 namespace.getChildren().add(leaf(Node.trigger(schemaName, trigger))));
             database.getChildren().add(namespace);
