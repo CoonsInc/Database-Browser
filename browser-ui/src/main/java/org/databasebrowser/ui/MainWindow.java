@@ -36,6 +36,7 @@ import org.databasebrowser.core.application.services.SchemaService;
 import org.databasebrowser.core.domain.Column;
 import org.databasebrowser.core.domain.DataType;
 import org.databasebrowser.core.domain.Database;
+import org.databasebrowser.core.domain.columns.GeneratedMode;
 import org.databasebrowser.core.domain.connections.ConnectionParam;
 import org.databasebrowser.core.domain.constraints.ConstraintKind;
 import org.databasebrowser.core.domain.error.CoreException;
@@ -304,7 +305,9 @@ public final class MainWindow implements AutoCloseable {
         var vocabulary = connection.vocabulary();
         var table = node.table();
         var current = node.column();
-        tasks.submit(vocabulary::availableTypes, types -> AlterColumnDialog.show(stage, types, current, table.name())
+        record Options(List<DataType> types, List<GeneratedMode> modes) {}
+        tasks.submit(() -> new Options(vocabulary.availableTypes(), vocabulary.availableGeneratedModes()),
+            options -> AlterColumnDialog.show(stage, options.types(), options.modes(), current, table.name())
             .ifPresent(updated -> SchemaChangeFlow.run(stage, tasks, service, "Изменение столбца",
                 () -> service.prepareAlterColumn(node.schemaName(), table.name(), current.name(), updated),
                 applied(service))));
@@ -347,8 +350,7 @@ public final class MainWindow implements AutoCloseable {
     private void createIndex(SchemaTree.Node node) {
         var service = connection.get().schema();
         var table = node.table();
-        var columnNames = table.columns().stream().map(Column::name).toList();
-        CreateIndexDialog.show(stage, columnNames, table.name()).ifPresent(index ->
+        CreateIndexDialog.show(stage, table.name()).ifPresent(index ->
             SchemaChangeFlow.run(stage, tasks, service, "Создание индекса",
                 () -> service.prepareCreateIndex(node.schemaName(), table.name(), index), applied(service)));
     }

@@ -37,6 +37,10 @@
 }
 
 /* Ячейки таблицы результатов. */
+.query-results {
+    -fx-fixed-cell-size: 2em;
+}
+
 .null-value {
     -fx-text-fill: #8a8a8a;
     -fx-font-style: italic;

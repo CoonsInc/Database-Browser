@@ -8,24 +8,46 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.OptionalLong;
+
 import org.databasebrowser.core.domain.error.InvalidInputException;
 import org.databasebrowser.core.domain.error.UnsupportedFeatureException;
 import org.databasebrowser.core.domain.sql.Row;
 import org.databasebrowser.core.domain.sql.SqlBatch;
 import org.databasebrowser.core.domain.sql.SqlCursor;
+
+import org.jspecify.annotations.Nullable;
 import org.sqlite.SQLiteConnection;
 
 final class SqliteCursor implements SqlCursor {
+
     private final SQLiteConnection connection;
     private final Duration timeout;
     private final List<String> columns;
     private final OptionalLong affected;
-    private PreparedStatement statement;
-    private ResultSet rows;
+    private @Nullable PreparedStatement statement;
+    private @Nullable ResultSet rows;
     private boolean started;
     private boolean hasRow;
 
-    SqliteCursor(SQLiteConnection connection, Duration timeout, PreparedStatement statement, ResultSet rows,
+    static SqliteCursor completed(SQLiteConnection connection, Duration timeout, OptionalLong affected) {
+        return new SqliteCursor(connection, timeout, null, null, List.of(), affected);
+    }
+
+    static SqliteCursor open(SQLiteConnection connection, Duration timeout, PreparedStatement statement)
+        throws SQLException {
+        var rows = statement.getResultSet();
+        var metadata = rows.getMetaData();
+        List<String> columns = new ArrayList<>();
+
+        for (int i = 1; i <= metadata.getColumnCount(); i++) {
+            columns.add(metadata.getColumnLabel(i));
+        }
+
+        return new SqliteCursor(connection, timeout, statement, rows, columns, OptionalLong.empty());
+    }
+
+    private SqliteCursor(SQLiteConnection connection, Duration timeout,
+        @Nullable PreparedStatement statement, @Nullable ResultSet rows,
         List<String> columns, OptionalLong affected) {
         this.connection = connection;
         this.timeout = timeout;
@@ -51,11 +73,13 @@ final class SqliteCursor implements SqlCursor {
             if (size < 1) {
                 throw new InvalidInputException("Размер порции должен быть положительным");
             }
+
             if (rows == null) {
                 return new SqlBatch(List.of(), true);
             }
 
             var progress = new SqliteProgress(connection, timeout);
+
             try (progress) {
                 if (!started) {
                     hasRow = advance(progress);
@@ -63,17 +87,22 @@ final class SqliteCursor implements SqlCursor {
                 }
 
                 List<Row> batch = new ArrayList<>();
+
                 while (hasRow && batch.size() < size) {
                     var values = new ArrayList<Object>(columns.size());
+
                     for (int position = 1; position <= columns.size(); position++) {
                         values.add(value(rows.getObject(position)));
                     }
+
                     batch.add(new Row(values));
                     hasRow = advance(progress);
                 }
+
                 if (!hasRow) {
                     close();
                 }
+
                 return new SqlBatch(batch, !hasRow);
             } catch (SQLException e) {
                 throw progress.failure(e);
@@ -85,6 +114,7 @@ final class SqliteCursor implements SqlCursor {
         progress.checkStopped();
         boolean available = rows.next();
         progress.checkStopped();
+
         return available;
     }
 
@@ -92,12 +122,15 @@ final class SqliteCursor implements SqlCursor {
         if (value instanceof Integer || value instanceof Long) {
             return BigDecimal.valueOf(((Number) value).longValue());
         }
+
         if (value instanceof Double number && Double.isFinite(number)) {
             return BigDecimal.valueOf(number);
         }
+
         if (value == null || value instanceof String || value instanceof byte[]) {
             return value;
         }
+
         throw new UnsupportedFeatureException("Неподдерживаемое значение SQLite");
     }
 
@@ -107,6 +140,7 @@ final class SqliteCursor implements SqlCursor {
             if (statement == null) {
                 return;
             }
+
             try {
                 statement.close();
                 statement = null;
