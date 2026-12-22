@@ -35,6 +35,25 @@ public final class SqliteIdentifiers {
         return sql.substring(token.start(), token.end());
     }
 
+    /**
+     * Для проверки конструктором. SQLite может прочитать неизвестное имя в двойных
+     * кавычках как строку. Обратные кавычки однозначно задают идентификатор.
+     * Позиции берём из токенов, сохраняя литералы, комментарии и исходный DDL.
+     */
+    public static String strictIdentifiers(String sql, @Nullable String onlyName) {
+        if (sql.indexOf('"') < 0) return sql;
+        var result = new StringBuilder();
+        int from = 0;
+        for (var token : SqliteTokenizer.tokens(sql)) {
+            if (sql.charAt(token.start()) != '"') continue;
+            String name = schemaIdentifier(sql, token);
+            if (onlyName != null && !sameIdentifier(onlyName, name)) continue;
+            result.append(sql, from, token.start()).append('`').append(name.replace("`", "``")).append('`');
+            from = token.end();
+        }
+        return from == 0 ? sql : result.append(sql, from, sql.length()).toString();
+    }
+
     public static String quoteIdentifier(String identifier) {
         return "\"" + identifier.replace("\"", "\"\"") + "\"";
     }

@@ -53,7 +53,7 @@ final class SqliteConstraintChecks {
             validateRows(schema, table, constraint);
         } catch (SQLException e) {
             String target = constraint.kind().type() + " таблицы " + table;
-            throw new SqlExecutionException(SqliteChangeValidator.diagnostic(target, e), e.getErrorCode(), e.getSQLState());
+            throw new SqlExecutionException(SqliteChangeValidator.diagnostic(target, e), e.getErrorCode(), e.getSQLState()).withCause(e);
         }
     }
 
@@ -75,7 +75,7 @@ final class SqliteConstraintChecks {
                 var fields = columns(schema, table, false).stream().map(SqliteIdentifiers::quoteIdentifier).toList();
                 String ddl = "CREATE TABLE " + qualified(schema, "check_" + UUID.randomUUID()) + " ("
                     + String.join(",", fields) + ", CHECK (" + check.expression() + "\n))";
-                try (var ignored = connection.prepareStatement("EXPLAIN " + ddl)) {
+                try (var ignored = connection.prepareStatement("EXPLAIN " + SqliteIdentifiers.strictIdentifiers(ddl, null))) {
                     // Только компиляция. Таблица не создаётся.
                 }
                 if (exists("SELECT 1 FROM " + target + " WHERE NOT (" + check.expression() + "\n)")) {

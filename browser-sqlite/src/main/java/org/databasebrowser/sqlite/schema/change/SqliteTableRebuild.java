@@ -29,7 +29,7 @@ import org.sqlite.SQLiteConnection;
 
 final class SqliteTableRebuild {
     record Plan(String create, String copy, List<String> replace, List<String> warnings, String schema, String table,
-        List<String> foreignKeys, String copyCheck, @Nullable String makeNullable, @Nullable String generatedColumn) {
+        String originalSql, List<String> foreignKeys, String copyCheck, @Nullable String makeNullable, @Nullable String generatedColumn) {
         Plan {
             replace = List.copyOf(replace);
             warnings = List.copyOf(warnings);
@@ -43,6 +43,14 @@ final class SqliteTableRebuild {
         }
 
         void execute(SQLiteConnection connection) throws SQLException {
+            // Повторно сверяем исходный DDL под блокировкой BEGIN IMMEDIATE до копирования строк.
+            try (var query = connection.prepareStatement("SELECT sql FROM " + qualified(schema, "sqlite_schema")
+                + " WHERE type='table' AND name=?")) {
+                query.setString(1, table);
+                try (var rows = query.executeQuery()) {
+                    if (!rows.next() || !originalSql.equals(rows.getString(1))) throw stale();
+                }
+            }
             var db = connection.getDatabase();
             db.exec(create, false);
             db.exec(copy, false);
@@ -202,7 +210,7 @@ final class SqliteTableRebuild {
         }
         String nullable = updated != null && updated.nullable() && !column(updated.name()).nullable() ? updated.name() : null;
         String generated = updated != null && updated.value() instanceof GeneratedValue ? updated.name() : null;
-        return new Plan(create, copy, commands, warnings, schema.name(), table.name(), affected,
+        return new Plan(create, copy, commands, warnings, schema.name(), table.name(), table.sourceSql(), affected,
             copyCheck(updated, rowId), nullable, generated);
     }
 

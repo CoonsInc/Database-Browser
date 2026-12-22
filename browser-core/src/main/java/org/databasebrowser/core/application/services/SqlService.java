@@ -36,9 +36,27 @@ public final class SqlService {
             } catch (CoreException error) {
                 throw error;
             } catch (RuntimeException error) {
-                throw new AdapterFailureException("Внутренняя ошибка адаптера");
+                throw new AdapterFailureException("Внутренняя ошибка адаптера").withCause(error);
             }
         });
+    }
+
+    /** Число строк при повторном выполнении SELECT. Исходный курсор остаётся открытым. */
+    public long countRows(String selectSql, Duration timeout) {
+        validate(selectSql, timeout);
+        checkInterrupted();
+        try {
+            var count = session.execute(adapter -> {
+                var executor = adapter.sql();
+                String select = executor.singleSelect(selectSql);
+                return executor.prepareReadOnlyScalar("SELECT COUNT(*) FROM (\n" + select + "\n)", timeout);
+            });
+            return count.getAsLong();
+        } catch (CoreException error) {
+            throw error;
+        } catch (RuntimeException error) {
+            throw new AdapterFailureException("Ошибка адаптера при подсчёте строк").withCause(error);
+        }
     }
 
     public QueryResult executePaged(String sql, Duration timeout, int pageSize, @Nullable Object... parameters) {
@@ -74,7 +92,7 @@ public final class SqlService {
             } catch (CoreException error) {
                 throw error;
             } catch (RuntimeException error) {
-                throw new AdapterFailureException("Внутренняя ошибка адаптера");
+                throw new AdapterFailureException("Внутренняя ошибка адаптера").withCause(error);
             }
         });
     }

@@ -1,8 +1,10 @@
 package org.databasebrowser.io;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -12,6 +14,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.databasebrowser.core.application.services.CsvService;
 import org.databasebrowser.core.application.services.QueryResult;
+import org.databasebrowser.core.domain.error.FileAccessException;
 import org.databasebrowser.core.domain.error.OperationCancelledException;
 import org.databasebrowser.core.domain.export.CsvOptions;
 import org.databasebrowser.core.domain.sql.Row;
@@ -119,5 +122,14 @@ class ExportFilesTest {
         new LocalTextFiles().writeText(target, preview);
 
         assertEquals(preview, Files.readString(target));
+    }
+
+    @Test
+    void preservesIoCauseWhenDirectoryIsMissing() throws IOException {
+        var file = Files.createFile(folder.resolve("file"));
+        var csv = new CsvService(new CsvFiles());
+        var error = assertThrows(FileAccessException.class, () -> csv.exportSelectedBatch(
+            file.resolve("output.csv"), List.of("value"), new SqlBatch(List.of(), true)));
+        assertInstanceOf(IOException.class, error.getCause());
     }
 }

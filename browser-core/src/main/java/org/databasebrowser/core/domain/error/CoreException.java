@@ -16,6 +16,12 @@ public abstract class CoreException extends RuntimeException {
         this.sqlState = sqlState;
     }
 
+    /** Устанавливает причину при переводе исключения, сохраняя пользовательский текст. */
+    public final CoreException withCause(Throwable cause) {
+        initCause(cause);
+        return this;
+    }
+
     public @Nullable Integer vendorCode() {
         return vendorCode;
     }
