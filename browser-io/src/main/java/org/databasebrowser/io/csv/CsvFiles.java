@@ -44,7 +44,7 @@ public final class CsvFiles implements CsvExportPort {
             file.publish();
             return count;
         } catch (IOException | SecurityException e) {
-            throw new FileAccessException("Не удалось записать CSV");
+            throw new FileAccessException("Не удалось записать CSV").withCause(e);
         }
     }
 

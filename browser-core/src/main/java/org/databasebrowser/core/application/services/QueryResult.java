@@ -25,6 +25,7 @@ public final class QueryResult implements AutoCloseable {
     private @Nullable ResultStorage disk;
     private long bytes;
     private int loaded;
+    private long loadedRows;
     private boolean complete;
     private boolean closed;
     private @Nullable RuntimeException failure;
@@ -47,6 +48,11 @@ public final class QueryResult implements AutoCloseable {
 
     public OptionalLong rowsAffected() {
         return affected;
+    }
+
+    /** Точный итог исходного запроса после чтения последней страницы, в том числе через экспорт. */
+    public synchronized OptionalLong totalRows() {
+        return complete ? OptionalLong.of(loadedRows) : OptionalLong.empty();
     }
 
     public synchronized SqlBatch page(int index) {
@@ -76,6 +82,7 @@ public final class QueryResult implements AutoCloseable {
                 ? cursor.fetchPage(pageSize) : source.fetch(pageSize);
             cache(index, batch);
             loaded++;
+            loadedRows += batch.rows().size();
             complete = batch.complete();
             return batch;
         } catch (RuntimeException e) {

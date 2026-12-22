@@ -26,7 +26,7 @@ final class SqliteAdapter implements AdapterProvider {
     private final SQLiteConnection connection;
     private final boolean readOnly;
 
-    private final SqlExecutor queries;
+    private final SqliteQueryExecutor queries;
     private final QueryPlanReader queryPlans;
 
     private final SchemaReader schema;
@@ -39,10 +39,9 @@ final class SqliteAdapter implements AdapterProvider {
         this.connection = connection;
         this.readOnly = readOnly;
 
-        queries = new SqliteQueryExecutor(connection);
-        queryPlans = new SqliteQueryPlanReader(connection);
-
         var catalog = new SqliteSchemaCatalog(connection);
+        queries = new SqliteQueryExecutor(connection, catalog);
+        queryPlans = new SqliteQueryPlanReader(connection);
 
         schema = new SqliteSchemaReader(connection, catalog);
         changes = new SqliteSchemaChange(connection, catalog);
@@ -95,8 +94,8 @@ final class SqliteAdapter implements AdapterProvider {
     @Override
     public void close() {
         synchronized (connection) {
-            try {
-                connection.close();
+            try (connection) {
+                queries.close();
             } catch (SQLException e) {
                 throw SqliteErrors.connectionFailure(e);
             }

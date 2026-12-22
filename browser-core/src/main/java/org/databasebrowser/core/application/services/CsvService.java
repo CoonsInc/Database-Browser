@@ -41,7 +41,7 @@ public final class CsvService {
         } catch (CoreException error) {
             throw error;
         } catch (RuntimeException error) {
-            throw new AdapterFailureException("Внутренняя ошибка экспорта CSV");
+            throw new AdapterFailureException("Внутренняя ошибка экспорта CSV").withCause(error);
         }
     }
 

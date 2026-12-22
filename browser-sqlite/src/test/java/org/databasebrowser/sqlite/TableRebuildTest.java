@@ -308,4 +308,33 @@ class TableRebuildTest {
         sql("INSERT INTO log VALUES(20)");
         assertEquals("20", scalar("SELECT b FROM t").toString());
     }
+
+    @Test
+    void refusesReattachedDatabaseEvenWhenVersionCountersMatch() {
+        sql("ATTACH ':memory:' AS aux");
+        sql("CREATE TABLE aux.t(a TEXT)");
+        var old = schema.prepareAddConstraint("aux", "t", unique("a"));
+        assertFalse(old.blocked());
+        sql("DETACH aux");
+        sql("ATTACH ':memory:' AS aux");
+        sql("CREATE TABLE aux.t AS SELECT 'one' AS a, 42 AS extra");
+        assertThrows(ConflictException.class, () -> schema.applyChange(old));
+        assertEquals("42", scalar("SELECT extra FROM aux.t").toString());
+        apply(schema.prepareAddConstraint("aux", "t", unique("a")));
+        assertEquals("42", scalar("SELECT extra FROM aux.t").toString());
+    }
+
+    @Test
+    void cannotTransferPreviewToAnotherSession() {
+        sql("CREATE TABLE t(a TEXT)");
+        var draft = schema.prepareAddConstraint("main", "t", unique("a"));
+        try (var other = new ConnectionService(Map.of("sqlite", new SqliteAdapterFactory()), (p, s) -> {})) {
+            var target = other.open("sqlite", "another", List.of(new ConnectionValue("location", ":memory:")));
+            try (var cursor = target.sql().execute("CREATE TABLE t(a TEXT)", Duration.ofSeconds(5))) {
+                assertTrue(cursor.columns().isEmpty());
+            }
+            assertThrows(ConflictException.class, () -> target.schema().applyChange(draft));
+        }
+        apply(draft);
+    }
 }

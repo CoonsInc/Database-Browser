@@ -48,7 +48,7 @@ final class SqliteParameterBinder {
             double number = value.doubleValue();
 
             if (!Double.isFinite(number) || number == 0 && value.signum() != 0) {
-                throw new InvalidInputException("Число вне диапазона SQLite");
+                throw new InvalidInputException("Число вне диапазона SQLite").withCause(e);
             }
 
             statement.setDouble(position, number);

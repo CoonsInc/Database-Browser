@@ -108,7 +108,7 @@ public final class SqliteAdapterFactory implements AdapterFactory {
         try {
             return JDBC_PREFIX + Path.of(location).toAbsolutePath().normalize().toUri().toASCIIString();
         } catch (InvalidPathException e) {
-            throw new InvalidInputException("Некорректный путь к базе");
+            throw new InvalidInputException("Некорректный путь к базе").withCause(e);
         }
     }
 

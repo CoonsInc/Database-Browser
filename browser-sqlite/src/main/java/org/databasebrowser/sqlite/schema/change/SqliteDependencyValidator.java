@@ -92,14 +92,16 @@ final class SqliteDependencyValidator {
     }
 
     // Не блокируем изменение из-за уже некорректного запроса. Ошибки ввода-вывода и блокировок не скрываем.
-    private void track(List<Check> checks, Check check) throws SQLException {
+    private boolean track(List<Check> checks, Check check) throws SQLException {
         try {
             check.compile(connection);
             checks.add(check);
+            return true;
         } catch (SQLException e) {
             if (SqliteErrors.primaryCode(e) != SQLiteErrorCode.SQLITE_ERROR) {
                 throw e;
             }
+            return false;
         }
     }
 
@@ -150,7 +152,10 @@ final class SqliteDependencyValidator {
                         && references(schema.name(), ObjectKind.VIEW, view.name(), namespace, name)) {
                         dependency(name, object);
                     }
-                    track(checks, Check.select(schema.name(), view.name(), object, view.columns().size()));
+                    var check = Check.select(schema.name(), view.name(), object, view.columns().size());
+                    if (track(checks, check) && column != null) {
+                        Check.strictView(checks, schema.name(), view, column);
+                    }
                 }
                 triggers(checks, schema.name(), view.name(), view.columns(), view.triggers(), namespace, name, column, removingObject);
             }

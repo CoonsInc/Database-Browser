@@ -74,6 +74,18 @@ public final class SqliteStatements {
         return List.copyOf(commands);
     }
 
+    public String singleSelect() {
+        var statement = tokens.subList(start, end);
+        if (isScript() || !mainCommand(statement).is("SELECT")) {
+            throw new UnsupportedFeatureException("Для подсчёта строк нужен один SELECT");
+        }
+        return sql.substring(statement.getFirst().start(), statement.getLast().end());
+    }
+
+    public boolean changesAttachments() {
+        return is(tokens, start, "ATTACH") || is(tokens, start, "DETACH");
+    }
+
     public boolean isBusyTimeoutPragma() {
         int name = is(tokens, start + 2, ".") ? start + 3 : start + 1;
 
@@ -169,10 +181,14 @@ public final class SqliteStatements {
     }
 
     private static boolean changesRows(List<Token> tokens) {
+        return mainCommand(tokens).isWrite();
+    }
+
+    private static Token mainCommand(List<Token> tokens) {
         Token first = tokens.getFirst();
 
         if (!first.is("WITH")) {
-            return first.isWrite();
+            return first;
         }
 
         int depth = 0;
@@ -186,11 +202,11 @@ public final class SqliteStatements {
                 Token next = tokens.get(i + 1);
 
                 if (next.isWrite() || next.is("SELECT") || next.is("VALUES")) {
-                    return next.isWrite();
+                    return next;
                 }
             }
         }
 
-        return false;
+        return first;
     }
 }

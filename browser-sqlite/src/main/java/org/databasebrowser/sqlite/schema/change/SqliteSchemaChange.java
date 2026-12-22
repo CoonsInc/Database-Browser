@@ -108,12 +108,12 @@ public final class SqliteSchemaChange implements SchemaChange {
             validator.compile(plan.create());
             var checks = new SqliteDependencyValidator(database, connection).rebuild(schema, table, plan.generatedColumn());
             checks.add(SqliteVerification.Check.select(schema, table, target, 0));
-            var verification = new SqliteVerification(ddl, target, checks, plan);
+            var verification = new SqliteVerification(revision, ddl, target, checks, plan);
             return new SchemaChangeDraft(ddl, plan.warnings(), List.of(), revision, verification);
         } catch (InvalidInputException e) {
             return blocked(ddl, revision, e.getMessage());
         } catch (SQLException e) {
-            return blocked(ddl, revision, SqliteChangeValidator.diagnostic(target, e));
+            return blocked(ddl, revision, target, e);
         }
     }
 
@@ -176,6 +176,9 @@ public final class SqliteSchemaChange implements SchemaChange {
         if (!(draft.verification() instanceof SqliteVerification verification) || !verification.ddl().equals(draft.ddl())) {
             throw new InvalidInputException("Для этого DDL необходим новый предпросмотр SQLite");
         }
+        if (!verification.revision().equals(draft.revision())) {
+            throw new ConflictException(CONFLICT_MESSAGE);
+        }
         if (verification.rebuild() == null) {
             transaction(draft, verification, new SqliteStatements(draft.ddl()).script());
             return;
@@ -204,7 +207,7 @@ public final class SqliteSchemaChange implements SchemaChange {
             if (validator.safeConfiguration()) return;
         } catch (SQLException e) {
             var failure = new ChangeOutcomeUnknownException("Не удалось восстановить настройки SQLite. Переподключитесь к базе");
-            failure.addSuppressed(e);
+            failure.initCause(e);
             throw failure;
         }
         throw new ChangeOutcomeUnknownException("Проверьте настройки SQLite и переподключитесь к базе");
@@ -217,7 +220,7 @@ public final class SqliteSchemaChange implements SchemaChange {
             db.exec("BEGIN IMMEDIATE", false);
         } catch (SQLException e) {
             if (e.getErrorCode() == SQLiteErrorCode.SQLITE_BUSY_SNAPSHOT.code) {
-                throw new ConflictException(CONFLICT_MESSAGE, e.getErrorCode(), e.getSQLState());
+                throw new ConflictException(CONFLICT_MESSAGE, e.getErrorCode(), e.getSQLState()).withCause(e);
             }
 
             throw SqliteErrors.sqlFailure(e);
@@ -246,6 +249,7 @@ public final class SqliteSchemaChange implements SchemaChange {
                 db.exec("ROLLBACK", false);
             } catch (SQLException cleanup) {
                 var unknown = new ChangeOutcomeUnknownException("Не удалось подтвердить откат SQLite");
+                unknown.initCause(e);
                 unknown.addSuppressed(SqliteErrors.sqlFailure(cleanup));
 
                 throw unknown;
@@ -287,7 +291,7 @@ public final class SqliteSchemaChange implements SchemaChange {
             if (commands.size() == 1) {
                 validator.compile(commands.getFirst());
             }
-            var verification = new SqliteVerification(ddl, target, check.validate(), null);
+            var verification = new SqliteVerification(revision, ddl, target, check.validate(), null);
 
             return new SchemaChangeDraft(ddl, warnings, List.of(), revision, verification);
         } catch (ConflictException | UnsupportedFeatureException e) {
@@ -300,10 +304,15 @@ public final class SqliteSchemaChange implements SchemaChange {
             if (message.startsWith("SQLite ") || message.startsWith("SQL ")) {
                 message = "Проверьте " + target + ". Укажите одну команду и закройте кавычки";
             }
-            return blocked(ddl, revision, message);
+            return new SchemaChangeDraft(ddl, List.of(), List.of(message), revision, null, e);
         } catch (SQLException e) {
-            return blocked(ddl, revision, SqliteChangeValidator.diagnostic(target, e));
+            return blocked(ddl, revision, target, e);
         }
+    }
+
+    private static SchemaChangeDraft blocked(String ddl, Object revision, String target, SQLException cause) {
+        var failure = SqliteVerification.failure(target, cause);
+        return new SchemaChangeDraft(ddl, List.of(), List.of(failure.getMessage()), revision, null, failure);
     }
 
     private static SchemaChangeDraft blocked(String ddl, Object revision, String message) {
