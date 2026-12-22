@@ -114,7 +114,7 @@ class CreateTablePreviewTest {
 
             var invalid = assertThrows(InvalidInputException.class,
                 () -> schema.prepareCreateTable(table(owner, " ")));
-            assertTrue(invalid.getMessage().contains("table.name"));
+            assertTrue(invalid.getMessage().contains("имя объекта схемы"));
             assertEquals(List.of("existing", "introduced"), names(schema));
 
             schema.applyChange(schema.prepareCreateTable(table(owner, "new_items")));

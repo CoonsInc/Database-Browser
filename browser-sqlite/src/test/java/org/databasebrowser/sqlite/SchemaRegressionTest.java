@@ -27,7 +27,6 @@ import org.databasebrowser.core.domain.SchemaChangeDraft;
 import org.databasebrowser.core.domain.Table;
 import org.databasebrowser.core.domain.View;
 import org.databasebrowser.core.domain.connections.ConnectionValue;
-import org.databasebrowser.core.domain.constraints.ColumnConstraintKind;
 import org.databasebrowser.core.domain.error.ConflictException;
 import org.databasebrowser.core.domain.error.InvalidInputException;
 import org.databasebrowser.core.domain.error.ResourceNotFoundException;
@@ -150,7 +149,7 @@ class SchemaRegressionTest {
 
             var write = schema.prepareCreateView("main", view("WITH ids(x) AS (VALUES (1)) DELETE FROM items"));
 
-            assertEquals(List.of("Укажите запрос для представления"), write.errors());
+            assertEquals(List.of("Для представления items_view укажите один запрос чтения без изменения данных"), write.errors());
 
             var invalid = schema.prepareCreateView("main", view("SELECT FROM items"));
 
@@ -175,27 +174,30 @@ class SchemaRegressionTest {
     }
 
     @Test
-    void rejectsInvalidFieldsBeforeApplyingSql() {
+    void rejectsDuplicateColumns() {
+        assertInvalidTable(List.of("a", "A"), List.of(), "повторяется");
+    }
+
+    @Test
+    void rejectsMissingKeyColumn() {
+        assertInvalidTable(List.of("a"), List.of(new Constraint(null,
+            SqliteConstraintKind.PRIMARY_KEY.withColumns(List.of("missing")))), "bad.missing");
+    }
+
+    @Test
+    void rejectsDuplicateConstraintNames() {
+        assertInvalidTable(List.of("a"), List.of(
+            new Constraint("duplicate", SqliteConstraintKind.PRIMARY_KEY.withColumns(List.of("a"))),
+            new Constraint("DUPLICATE", SqliteConstraintKind.UNIQUE.withColumns(List.of("a")))), "DUPLICATE");
+    }
+
+    private static void assertInvalidTable(List<String> names, List<Constraint> constraints, String message) {
         try (var browser = browser(); var session = open(browser)) {
             var schema = session.schema();
-            var primary = (ColumnConstraintKind) session.vocabulary().availableConstraintKinds().get(0);
-
-            var columns = List.of(
-                new Column("a", () -> "", true, null),
-                new Column("A", () -> "TEXT", true, null)
-            );
-
-            var constraints = List.of(
-                new Constraint(null, primary.withColumns(List.of("missing"))),
-                new Constraint("duplicate", primary.withColumns(List.of("a"))),
-                new Constraint("DUPLICATE", primary.withColumns(List.of("a")))
-            );
-
+            var columns = names.stream().map(name -> new Column(name, () -> "", true, null)).toList();
             var table = new Table("bad", columns, constraints, List.of(), List.of(), null);
-
             var invalid = assertThrows(InvalidInputException.class, () -> schema.prepareCreateTable(table));
-
-            assertTrue(invalid.getMessage().contains("table.columns[1].name"));
+            assertTrue(invalid.getMessage().contains(message));
             assertTrue(schema.readSchema().schemas().get(0).tables().isEmpty());
         }
     }

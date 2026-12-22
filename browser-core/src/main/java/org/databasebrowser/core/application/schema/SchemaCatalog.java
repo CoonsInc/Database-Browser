@@ -58,7 +58,8 @@ public final class SchemaCatalog {
     private SchemaObjectRef require(SchemaObjectRef object) {
         var definition = find(object);
         if (definition == null) {
-            throw new ResourceNotFoundException("Объект схемы не найден");
+            throw new ResourceNotFoundException("Объект " + object.schema() + "." + object.name()
+                + " не найден. Проверьте имя и вид объекта");
         }
         return definition;
     }
@@ -78,7 +79,7 @@ public final class SchemaCatalog {
     public Dependencies dependencies(SchemaObjectRef object) {
         var canonical = require(object);
         var usedBy = objects.stream()
-            .filter(other -> requires(other).contains(canonical)).toList();
+            .filter(other -> requires(other).stream().anyMatch(target -> sameObject(target, canonical))).toList();
         return new Dependencies(requires(canonical), usedBy);
     }
 

@@ -21,6 +21,7 @@ import org.databasebrowser.sqlite.domain.columns.SqliteDataType;
 import org.databasebrowser.sqlite.domain.columns.SqliteGeneratedMode;
 import org.databasebrowser.sqlite.domain.constraints.SqliteConstraintKind;
 import org.databasebrowser.sqlite.sql.SqliteStatements;
+import org.databasebrowser.sqlite.sql.SqliteTokenizer;
 
 import org.jooq.Condition;
 import org.jooq.DSLContext;
@@ -75,16 +76,23 @@ final class SqliteDdlRenderer {
 
     static String createView(String schema, String name, View view) {
         if (!view.triggers().isEmpty()) {
-            throw unsupported();
+            throw new UnsupportedFeatureException("Создайте триггеры представления " + view.name() + " отдельно");
         }
 
-        validateViewQuery(view.query());
+        validateViewQuery(view);
 
         return DDL.render(DDL.createView(qualifiedName(schema, name), names(view.columns()))
             .as(DSL.raw(view.query())));
     }
 
-    private static void validateViewQuery(String sql) {
+    private static void validateViewQuery(View view) {
+        String sql = view.query();
+        String error = "Для представления " + view.name() + " укажите один запрос чтения без изменения данных";
+        var tokens = SqliteTokenizer.tokens(sql);
+        if (tokens.isEmpty() || (!tokens.getFirst().is("SELECT") && !tokens.getFirst().is("WITH")
+            && !tokens.getFirst().is("VALUES"))) {
+            throw new InvalidInputException(error);
+        }
         new SqliteStatements(sql).validateSingleStatement();
         Query[] queries;
 
@@ -96,7 +104,7 @@ final class SqliteDdlRenderer {
         }
 
         if (queries.length != 1 || !(queries[0] instanceof Select<?>)) {
-            throw new InvalidInputException("Укажите запрос для представления");
+            throw new InvalidInputException(error);
         }
     }
 
@@ -109,24 +117,12 @@ final class SqliteDdlRenderer {
 
         List<String> definitions = new ArrayList<>();
         table.columns().forEach(column -> definitions.add(column(column)));
-        boolean hasPrimaryKey = false;
-
-        for (var constraint : table.constraints()) {
-            if (constraint.kind() instanceof SqliteConstraintKind kind && kind.isPrimaryKey()) {
-                if (hasPrimaryKey) {
-                    throw new InvalidInputException("Укажите один первичный ключ");
-                }
-
-                hasPrimaryKey = true;
-            }
-
-            definitions.add(constraint(constraint));
-        }
+        table.constraints().forEach(constraint -> definitions.add(constraint(constraint)));
 
         return "CREATE TABLE " + target + " (\n    " + String.join(",\n    ", definitions) + "\n)";
     }
 
-    private static String column(Column column) {
+    static String column(Column column) {
         String type = column.type().name();
         String declared = "";
 
@@ -139,7 +135,10 @@ final class SqliteDdlRenderer {
         return identifier(column.name()) + declared + nullability + columnValue(column);
     }
 
-    private static String columnValue(Column column) {
+    static String columnValue(Column column) {
+        if (column.value() != null) {
+            SqliteConstraintChecks.expressions(column.value().expression(), false);
+        }
         if (column.value() instanceof DefaultValue fallback) {
             return " DEFAULT (" + fallback.expression() + ")";
         }
@@ -148,7 +147,7 @@ final class SqliteDdlRenderer {
             String mode = generated.mode().type();
 
             if (!SqliteGeneratedMode.supports(mode)) {
-                throw unsupported();
+                throw new UnsupportedFeatureException("Для столбца " + column.name() + " выберите VIRTUAL или STORED");
             }
 
             return " GENERATED ALWAYS AS (" + generated.expression() + ") " + mode;
@@ -157,11 +156,11 @@ final class SqliteDdlRenderer {
         return "";
     }
 
-    private static String constraint(Constraint constraint) {
+    static String constraint(Constraint constraint) {
         var kind = constraint.kind();
 
         if (!(kind instanceof SqliteConstraintKind sqliteKind)) {
-            throw unsupported();
+            throw new UnsupportedFeatureException("Выберите вид ограничения из списка текущего подключения");
         }
 
         var ddl = constraint.name() == null ? DSL.constraint() : DSL.constraint(name(constraint.name()));
@@ -205,9 +204,5 @@ final class SqliteDdlRenderer {
         }
 
         return name;
-    }
-
-    private static UnsupportedFeatureException unsupported() {
-        return new UnsupportedFeatureException("Изменение требует перестройки таблицы или не поддерживается SQLite");
     }
 }

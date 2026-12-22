@@ -114,6 +114,22 @@ public final class SqliteSchemaCatalog {
         }
     }
 
+    /** Индекс с выражением не может служить родительским ключом внешней ссылки. */
+    public List<String> indexKey(String namespace, String name) throws SQLException {
+        var columns = new ArrayList<String>();
+        try (var query = pragma("SELECT name FROM pragma_index_info(?, ?) ORDER BY seqno", name, namespace);
+             var rows = query.executeQuery()) {
+            while (rows.next()) {
+                String column = rows.getString(1);
+                if (column == null) {
+                    return List.of();
+                }
+                columns.add(column);
+            }
+        }
+        return List.copyOf(columns);
+    }
+
     public boolean hasViewTriggers(String namespace, String name) {
         try {
             if (hasLocalTriggers(namespace, name)) {

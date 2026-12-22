@@ -1,6 +1,7 @@
 package org.databasebrowser.core.port;
 
 import org.databasebrowser.core.domain.Column;
+import org.databasebrowser.core.domain.Database;
 import org.databasebrowser.core.domain.Constraint;
 import org.databasebrowser.core.domain.Index;
 import org.databasebrowser.core.domain.SchemaChangeDraft;
@@ -10,6 +11,11 @@ import org.databasebrowser.core.domain.error.CoreException;
 import org.databasebrowser.core.domain.error.UnsupportedFeatureException;
 
 public interface SchemaChange {
+    /** Снимок действителен только на время подготовки одного предпросмотра. */
+    default SchemaChange forSnapshot(Database snapshot) {
+        return this;
+    }
+
     default SchemaChangeDraft prepareCreateTable(String schema, Table table) {
         throw unsupported();
     }

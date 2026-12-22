@@ -73,6 +73,7 @@ final class SqliteTableReader {
         constraints.addAll(readForeignKeys(table));
 
         if (source != null) {
+            source.restoreKeyNames(constraints);
             constraints.addAll(source.checks());
         }
 
